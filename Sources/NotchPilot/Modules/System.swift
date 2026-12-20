@@ -130,7 +130,11 @@ final class CalendarStore: ObservableObject {
     private let store = EKEventStore()
     @Published var events: [MeetingEvent] = []
     @Published var access: Bool? = nil
+    @Published var eventDays: Set<String> = []
     private var timer: Timer?
+
+    private static let dayKey: DateFormatter = { let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; return f }()
+    func hasEvents(on d: Date) -> Bool { eventDays.contains(Self.dayKey.string(from: d)) }
 
     func start() {
         guard AppSettings.shared.isOn(.calendar) else { return }
@@ -149,6 +153,12 @@ final class CalendarStore: ObservableObject {
     func refresh() {
         guard access == true else { return }
         let now = Date()
+        let cal = Calendar.current
+        let monthStart = cal.date(from: cal.dateComponents([.year, .month], from: now))!
+        let weekStart = cal.date(byAdding: .day, value: -7, to: monthStart)!
+        let weekEnd = cal.date(byAdding: .day, value: 45, to: monthStart)!
+        let weekEvents = store.events(matching: store.predicateForEvents(withStart: weekStart, end: weekEnd, calendars: nil))
+        eventDays = Set(weekEvents.map { Self.dayKey.string(from: $0.startDate) })
         let pred = store.predicateForEvents(withStart: now.addingTimeInterval(-3600),
                                             end: now.addingTimeInterval(36 * 3600), calendars: nil)
         events = store.events(matching: pred)
@@ -199,16 +209,62 @@ struct CalendarView: View {
     @ObservedObject var cal = CalendarStore.shared
 
     var body: some View {
-        if cal.access == false {
-            EmptyHint(icon: "calendar.badge.exclamationmark", text: "Calendar access is off.\nSystem Settings → Privacy & Security → Calendars")
-        } else if cal.events.isEmpty {
-            EmptyHint(icon: "calendar", text: "No more events in the next day 🎉")
-        } else {
-            HStack(alignment: .top, spacing: 12) {
-                if let next = cal.events.first { NextMeetingCard(e: next).frame(width: 250) }
-                ScrollView {
-                    VStack(spacing: 6) {
-                        ForEach(cal.events.dropFirst()) { e in EventRow(e: e) }
+        HStack(alignment: .top, spacing: 16) {
+            MonthGrid().frame(width: 230)
+            VDivider()
+            if cal.access == false {
+                EmptyHint(icon: "calendar.badge.exclamationmark", text: "Calendar access is off.\nSystem Settings → Privacy & Security → Calendars")
+            } else if cal.events.isEmpty {
+                EmptyHint(icon: "calendar.badge.checkmark", text: "No more events in the next day and a half 🎉")
+            } else {
+                HStack(alignment: .top, spacing: 12) {
+                    if let next = cal.events.first { NextMeetingCard(e: next).frame(width: 250) }
+                    ScrollView {
+                        VStack(spacing: 6) {
+                            ForEach(cal.events.dropFirst()) { e in EventRow(e: e) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct MonthGrid: View {
+    @ObservedObject var cal = CalendarStore.shared
+    @ObservedObject var s = AppSettings.shared
+
+    var days: [Date?] {
+        let c = Calendar.current
+        let now = Date()
+        let start = c.date(from: c.dateComponents([.year, .month], from: now))!
+        let count = c.range(of: .day, in: .month, for: now)!.count
+        let lead = (c.component(.weekday, from: start) - c.firstWeekday + 7) % 7
+        return Array(repeating: nil, count: lead) + (0..<count).map { c.date(byAdding: .day, value: $0, to: start) }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(Date().formatted(.dateTime.month(.wide).year())).font(.system(size: 13, weight: .bold))
+            let symbols = Calendar.current.veryShortStandaloneWeekdaySymbols
+            let first = Calendar.current.firstWeekday - 1
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 7), spacing: 3) {
+                ForEach(0..<7, id: \.self) { i in
+                    Text(symbols[(i + first) % 7]).font(.system(size: 9, weight: .bold)).foregroundStyle(.white.opacity(0.35))
+                }
+                ForEach(Array(days.enumerated()), id: \.offset) { _, d in
+                    if let d {
+                        let today = Calendar.current.isDateInToday(d)
+                        VStack(spacing: 1) {
+                            Text(d.formatted(.dateTime.day()))
+                                .font(.system(size: 10.5, weight: today ? .bold : .medium)).monospacedDigit()
+                                .foregroundStyle(today ? .black : .white.opacity(d < Calendar.current.startOfDay(for: Date()) ? 0.35 : 0.8))
+                                .frame(width: 20, height: 18)
+                                .background(today ? s.accent : .clear, in: Circle())
+                            Circle().fill(cal.hasEvents(on: d) ? s.accent.opacity(0.8) : .clear).frame(width: 3, height: 3)
+                        }
+                    } else {
+                        Color.clear.frame(height: 22)
                     }
                 }
             }
@@ -336,7 +392,7 @@ final class StatsStore: ObservableObject {
         refresh()
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             onMain {
-                guard NotchController.shared.isExpanded, NotchController.shared.selected == .stats else { return }
+                guard NotchController.shared.isExpanded, [.stats, .home].contains(NotchController.shared.selected) else { return }
                 self?.refresh()
             }
         }
