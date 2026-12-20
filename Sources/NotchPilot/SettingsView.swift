@@ -43,7 +43,8 @@ struct SettingsView: View {
         TabView(selection: $tabs.tab) {
             GeneralSettings().tabItem { Label("General", systemImage: "gearshape") }.tag("general")
             AppearanceSettings().tabItem { Label("Appearance", systemImage: "paintpalette") }.tag("appearance")
-            ModulesSettings().tabItem { Label("Modules", systemImage: "square.grid.2x2") }.tag("modules")
+            HomeSettings().tabItem { Label("Home", systemImage: "house") }.tag("home")
+            ModulesSettings().tabItem { Label("Tabs", systemImage: "square.grid.2x2") }.tag("modules")
             FeatureSettings().tabItem { Label("Features", systemImage: "slider.horizontal.3") }.tag("features")
             AgentSettings().tabItem { Label("AI Agents", systemImage: "sparkles") }.tag("agents")
             AboutSettings().tabItem { Label("About", systemImage: "info.circle") }.tag("about")
@@ -101,6 +102,7 @@ struct AppearanceSettings: View {
     var body: some View {
         Form {
             Section("Style") {
+                Toggle("Dark mode for NotchPilot (settings and menus)", isOn: $s.darkMode)
                 Picker("Material", selection: $s.style) {
                     ForEach(GlassStyle.allCases) { Text($0.title).tag($0) }
                 }
@@ -114,22 +116,31 @@ struct AppearanceSettings: View {
                 }
                 ColorPicker("Accent colour", selection: Binding(get: { s.accent }, set: { s.accent = $0 }), supportsOpacity: false)
                 HStack {
-                    ForEach(["#5E9EFF", "#FF6B6B", "#FFB84D", "#4CD97B", "#B78CFF", "#FF7AC6", "#FFFFFF"], id: \.self) { hex in
-                        Circle().fill(Color(hex: hex)).frame(width: 18, height: 18)
-                            .overlay(Circle().strokeBorder(.primary.opacity(s.accentHex == hex ? 0.8 : 0), lineWidth: 2))
+                    ForEach(["#FF9F0A", "#5E9EFF", "#FF6B6B", "#4CD97B", "#B78CFF", "#FF7AC6", "#64D2FF", "#FFFFFF"], id: \.self) { hex in
+                        Circle().fill(Color(hex: hex)).frame(width: 20, height: 20)
+                            .overlay(Circle().strokeBorder(.primary.opacity(s.accentHex == hex ? 0.9 : 0), lineWidth: 2))
                             .onTapGesture { s.accentHex = hex }
                     }
                 }
+                Toggle("Show the tab name in the tab bar", isOn: $s.showTabLabels)
+            }
+            Section("Animation") {
+                Picker("Open & close", selection: $s.animStyle) {
+                    ForEach(AnimStyle.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                Text("Bouncy overshoots a little like the iPhone island; Smooth glides; Snappy is quickest.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             Section("Size") {
                 LabeledContent("Width") {
-                    HStack { Slider(value: $s.expandedWidth, in: 520...900, step: 10); Text("\(Int(s.expandedWidth))").monospacedDigit().frame(width: 36) }
+                    HStack { Slider(value: $s.expandedWidth, in: 640...1300, step: 10); Text("\(Int(s.expandedWidth))").monospacedDigit().frame(width: 40) }
                 }
                 LabeledContent("Height") {
-                    HStack { Slider(value: $s.expandedHeight, in: 190...420, step: 10); Text("\(Int(s.expandedHeight))").monospacedDigit().frame(width: 36) }
+                    HStack { Slider(value: $s.expandedHeight, in: 190...420, step: 2); Text("\(Int(s.expandedHeight))").monospacedDigit().frame(width: 40) }
                 }
                 LabeledContent("Corner radius") {
-                    HStack { Slider(value: $s.cornerRadius, in: 8...44, step: 1); Text("\(Int(s.cornerRadius))").monospacedDigit().frame(width: 36) }
+                    HStack { Slider(value: $s.cornerRadius, in: 12...48, step: 1); Text("\(Int(s.cornerRadius))").monospacedDigit().frame(width: 40) }
                 }
             }
             Section {
@@ -145,12 +156,31 @@ struct AppearanceSettings: View {
     }
 }
 
+struct HomeSettings: View {
+    @ObservedObject var s = AppSettings.shared
+
+    var body: some View {
+        Form {
+            Section("Widgets on the Home tab") {
+                ForEach(HomeWidget.allCases) { w in
+                    Toggle(w.title, isOn: Binding(
+                        get: { s.homeWidgets.contains(w) },
+                        set: { on in if on { s.homeWidgets.insert(w) } else { s.homeWidgets.remove(w) } }))
+                }
+                Text("Five widgets fit well at the default width; widen the island in Appearance for all six.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
 struct ModulesSettings: View {
     @ObservedObject var s = AppSettings.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Turn modules on or off, and drag to change their order in the notch.")
+            Text("Turn tabs on or off, and drag to change their order in the tab bar.")
                 .foregroundStyle(.secondary)
             List {
                 ForEach(s.moduleOrder) { m in
@@ -178,6 +208,7 @@ struct ModulesSettings: View {
 
 struct FeatureSettings: View {
     @ObservedObject var s = AppSettings.shared
+    @Local private var city = AppSettings.shared.weatherCity
 
     var body: some View {
         Form {
@@ -185,8 +216,38 @@ struct FeatureSettings: View {
                 Toggle("Show synced lyrics (from LRCLIB.net)", isOn: $s.showLyrics)
                 Text("Track and artist names are sent to lrclib.net to find lyrics.").font(.caption).foregroundStyle(.secondary)
             }
-            Section("Pomodoro") {
-                Stepper("Focus: \(s.pomodoroFocus) min", value: $s.pomodoroFocus, in: 5...120, step: 5)
+            Section("Sound") {
+                Toggle("Show volume changes in the notch", isOn: $s.volumeHUD)
+            }
+            Section("Weather") {
+                HStack {
+                    TextField("City", text: $city).onSubmit { WeatherStore.shared.setCity(city) }
+                    Button("Save") { WeatherStore.shared.setCity(city) }
+                }
+                Toggle("Use Fahrenheit", isOn: $s.fahrenheit).onChange(of: s.fahrenheit) { _, _ in WeatherStore.shared.refresh() }
+                Text("The city name is sent to open-meteo.com to get the forecast.").font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Read aloud") {
+                LabeledContent("Speed") {
+                    HStack { Image(systemName: "tortoise"); Slider(value: $s.speechRate, in: 0.25...0.75); Image(systemName: "hare") }
+                }
+                Picker("Voice", selection: $s.speechVoice) {
+                    Text("System default").tag("")
+                    ForEach(TextToolStore.voices.prefix(80), id: \.identifier) { v in
+                        Text("\(v.name) (\(v.language))").tag(v.identifier)
+                    }
+                }
+                Button("Test voice") { TextToolStore.shared.speak("Hi! This is how NotchPilot reads your text aloud.") }
+                Text("For more natural voices, download Enhanced or Premium voices in System Settings → Accessibility → Spoken Content.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Tray") {
+                Toggle("Catch new screenshots in the Tray", isOn: $s.catchScreenshots)
+                Toggle("Show a notch alert when a download finishes", isOn: $s.watchDownloads)
+                Toggle("Also add finished downloads to the Tray", isOn: $s.downloadsToTray).disabled(!s.watchDownloads)
+            }
+            Section("Timers") {
+                Stepper("Focus: \(s.pomodoroFocus) min", value: $s.pomodoroFocus, in: 1...120)
                 Stepper("Short break: \(s.pomodoroShortBreak) min", value: $s.pomodoroShortBreak, in: 1...30)
                 Stepper("Long break: \(s.pomodoroLongBreak) min", value: $s.pomodoroLongBreak, in: 5...60, step: 5)
             }
@@ -275,7 +336,7 @@ struct AboutSettings: View {
             Image(systemName: "capsule.portrait.tophalf.filled").font(.system(size: 44)).foregroundStyle(.tint)
             Text("NotchPilot").font(.title.bold())
             Text("Your MacBook notch, as a Dynamic Island.").foregroundStyle(.secondary)
-            Text("Version 0.1.0").font(.caption).foregroundStyle(.tertiary)
+            Text("Version 0.2.0").font(.caption).foregroundStyle(.tertiary)
             Divider().padding(.vertical, 6)
             VStack(alignment: .leading, spacing: 4) {
                 Text("Permissions NotchPilot may ask for").font(.headline)
