@@ -49,6 +49,19 @@ final class PomodoroStore: ObservableObject {
 
     func set(_ p: Phase) { pause(); phase = p; remaining = total }
 
+    var minutes: Int { total / 60 }
+
+    /// Ruler/stepper change for the current phase; only allowed while the timer is idle.
+    func setMinutes(_ m: Int) {
+        let s = AppSettings.shared
+        switch phase {
+        case .focus: s.pomodoroFocus = m
+        case .shortBreak: s.pomodoroShortBreak = m
+        case .longBreak: s.pomodoroLongBreak = m
+        }
+        if !running { remaining = total }
+    }
+
     private func tick() {
         remaining -= 1
         if remaining <= 0 { finish(notify: true) }
@@ -71,59 +84,6 @@ final class PomodoroStore: ObservableObject {
             }
             // keep going automatically into the next phase
             start()
-        }
-    }
-}
-
-struct PomodoroView: View {
-    @ObservedObject var p = PomodoroStore.shared
-    @ObservedObject var s = AppSettings.shared
-
-    var color: Color { p.phase == .focus ? .red : .green }
-
-    var body: some View {
-        HStack(spacing: 22) {
-            ZStack {
-                Circle().stroke(Color.white.opacity(0.12), lineWidth: 9)
-                Circle().trim(from: 0, to: p.progress)
-                    .stroke(color, style: StrokeStyle(lineWidth: 9, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-                    .animation(.linear(duration: 1), value: p.progress)
-                VStack(spacing: 2) {
-                    Text(p.remainingText).font(.system(size: 26, weight: .bold, design: .rounded)).monospacedDigit()
-                    Text(p.phase.title).font(.system(size: 11)).foregroundStyle(.white.opacity(0.6))
-                }
-            }
-            .frame(width: 140, height: 140)
-
-            VStack(alignment: .leading, spacing: 12) {
-                Picker("", selection: Binding(get: { p.phase }, set: { p.set($0) })) {
-                    Text("Focus").tag(PomodoroStore.Phase.focus)
-                    Text("Short").tag(PomodoroStore.Phase.shortBreak)
-                    Text("Long").tag(PomodoroStore.Phase.longBreak)
-                }
-                .pickerStyle(.segmented).labelsHidden().frame(width: 220)
-
-                HStack(spacing: 10) {
-                    Button(p.running ? "Pause" : "Start") { p.toggle() }
-                        .buttonStyle(.borderedProminent).tint(color)
-                    Button("Reset") { p.reset() }.buttonStyle(.bordered)
-                    Button("Skip") { p.skip() }.buttonStyle(.bordered)
-                }
-                .controlSize(.large)
-
-                HStack(spacing: 4) {
-                    ForEach(0..<4, id: \.self) { i in
-                        Circle().fill(i < p.completedFocus % 4 || (p.completedFocus > 0 && p.completedFocus % 4 == 0 && p.phase == .longBreak) ? color : .white.opacity(0.2))
-                            .frame(width: 8, height: 8)
-                    }
-                    Text("\(p.completedFocus) sessions today").font(.system(size: 11)).foregroundStyle(.white.opacity(0.6))
-                        .padding(.leading, 6)
-                }
-                Text("\(s.pomodoroFocus) / \(s.pomodoroShortBreak) / \(s.pomodoroLongBreak) min · change in Settings")
-                    .font(.system(size: 10)).foregroundStyle(.white.opacity(0.4))
-            }
-            Spacer(minLength: 0)
         }
     }
 }
