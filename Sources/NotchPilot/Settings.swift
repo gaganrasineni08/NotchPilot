@@ -2,37 +2,60 @@ import SwiftUI
 import AppKit
 
 enum Module: String, CaseIterable, Identifiable, Codable {
-    case music, calendar, tray, converter, clipboard, pomodoro, todos, camera, agents, stats
+    case home, music, calendar, weather, tray, converter, text, clipboard, pomodoro, todos, camera, agents, stats, tools
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
+        case .home: return "Home"
         case .music: return "Music"
         case .calendar: return "Calendar"
+        case .weather: return "Weather"
         case .tray: return "Tray"
-        case .converter: return "Converter"
+        case .converter: return "Convert"
+        case .text: return "Text"
         case .clipboard: return "Clipboard"
-        case .pomodoro: return "Pomodoro"
+        case .pomodoro: return "Timers"
         case .todos: return "To-dos"
         case .camera: return "Mirror"
-        case .agents: return "AI Agents"
+        case .agents: return "Agents"
         case .stats: return "System"
+        case .tools: return "Tools"
         }
     }
 
     var icon: String {
         switch self {
-        case .music: return "music.note"
+        case .home: return "square.grid.2x2.fill"
+        case .music: return "play.fill"
         case .calendar: return "calendar"
-        case .tray: return "tray.full"
-        case .converter: return "arrow.2.squarepath"
-        case .clipboard: return "doc.on.clipboard"
+        case .weather: return "cloud.sun.fill"
+        case .tray: return "tray.full.fill"
+        case .converter: return "arrow.triangle.2.circlepath"
+        case .text: return "text.bubble.fill"
+        case .clipboard: return "doc.on.clipboard.fill"
         case .pomodoro: return "timer"
         case .todos: return "checklist"
-        case .camera: return "camera"
+        case .camera: return "camera.fill"
         case .agents: return "sparkles"
-        case .stats: return "gauge.with.dots.needle.33percent"
+        case .stats: return "cpu"
+        case .tools: return "wand.and.stars"
+        }
+    }
+}
+
+enum HomeWidget: String, CaseIterable, Identifiable {
+    case music, timer, sound, stats, weather, calendar
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .music: return "Now Playing"
+        case .timer: return "Focus Timer"
+        case .sound: return "Sound"
+        case .stats: return "CPU & Battery"
+        case .weather: return "Weather"
+        case .calendar: return "Calendar"
         }
     }
 }
@@ -49,28 +72,49 @@ enum GlassStyle: String, CaseIterable, Identifiable {
     }
 }
 
+enum AnimStyle: String, CaseIterable, Identifiable {
+    case bouncy, smooth, snappy
+    var id: String { rawValue }
+    var title: String { rawValue.capitalized }
+
+    var open: Animation {
+        switch self {
+        case .bouncy: return .spring(response: 0.48, dampingFraction: 0.68)
+        case .smooth: return .spring(response: 0.5, dampingFraction: 0.86)
+        case .snappy: return .spring(response: 0.3, dampingFraction: 0.82)
+        }
+    }
+
+    var close: Animation {
+        switch self {
+        case .bouncy: return .spring(response: 0.4, dampingFraction: 0.8)
+        case .smooth: return .spring(response: 0.42, dampingFraction: 0.92)
+        case .snappy: return .spring(response: 0.26, dampingFraction: 0.9)
+        }
+    }
+}
+
 /// All user-customisable options, persisted in UserDefaults.
 final class AppSettings: ObservableObject {
     static let shared = AppSettings()
     private let d = UserDefaults.standard
 
     @Published var style: GlassStyle { didSet { d.set(style.rawValue, forKey: "style") } }
+    @Published var animStyle: AnimStyle { didSet { d.set(animStyle.rawValue, forKey: "animStyle") } }
+    @Published var darkMode: Bool { didSet { d.set(darkMode, forKey: "darkMode"); applyAppearance() } }
     @Published var accentHex: String { didSet { d.set(accentHex, forKey: "accentHex") } }
-    @Published var expandedWidth: Double { didSet { d.set(expandedWidth, forKey: "expandedWidth") } }
-    @Published var expandedHeight: Double { didSet { d.set(expandedHeight, forKey: "expandedHeight") } }
+    @Published var expandedWidth: Double { didSet { d.set(expandedWidth, forKey: "expandedWidth2") } }
+    @Published var expandedHeight: Double { didSet { d.set(expandedHeight, forKey: "expandedHeight2") } }
     @Published var cornerRadius: Double { didSet { d.set(cornerRadius, forKey: "cornerRadius") } }
     @Published var hoverDelay: Double { didSet { d.set(hoverDelay, forKey: "hoverDelay") } }
     @Published var openOnHover: Bool { didSet { d.set(openOnHover, forKey: "openOnHover") } }
     @Published var haptics: Bool { didSet { d.set(haptics, forKey: "haptics") } }
     @Published var showLiveActivities: Bool { didSet { d.set(showLiveActivities, forKey: "showLiveActivities") } }
+    @Published var showTabLabels: Bool { didSet { d.set(showTabLabels, forKey: "showTabLabels") } }
     @Published var showLyrics: Bool { didSet { d.set(showLyrics, forKey: "showLyrics") } }
-    @Published var lyricsInCollapsed: Bool { didSet { d.set(lyricsInCollapsed, forKey: "lyricsInCollapsed") } }
-    @Published var moduleOrder: [Module] {
-        didSet { d.set(moduleOrder.map(\.rawValue), forKey: "moduleOrder") }
-    }
-    @Published var enabledModules: Set<Module> {
-        didSet { d.set(enabledModules.map(\.rawValue), forKey: "enabledModules") }
-    }
+    @Published var moduleOrder: [Module] { didSet { d.set(moduleOrder.map(\.rawValue), forKey: "moduleOrder") } }
+    @Published var enabledModules: Set<Module> { didSet { d.set(enabledModules.map(\.rawValue), forKey: "enabledModules") } }
+    @Published var homeWidgets: Set<HomeWidget> { didSet { d.set(homeWidgets.map(\.rawValue), forKey: "homeWidgets") } }
     @Published var pomodoroFocus: Int { didSet { d.set(pomodoroFocus, forKey: "pomodoroFocus") } }
     @Published var pomodoroShortBreak: Int { didSet { d.set(pomodoroShortBreak, forKey: "pomodoroShortBreak") } }
     @Published var pomodoroLongBreak: Int { didSet { d.set(pomodoroLongBreak, forKey: "pomodoroLongBreak") } }
@@ -79,44 +123,64 @@ final class AppSettings: ObservableObject {
     @Published var autoOpenOnAgentRequest: Bool { didSet { d.set(autoOpenOnAgentRequest, forKey: "autoOpenOnAgentRequest") } }
     @Published var meetingAlertMinutes: Int { didSet { d.set(meetingAlertMinutes, forKey: "meetingAlertMinutes") } }
     @Published var chargingFlash: Bool { didSet { d.set(chargingFlash, forKey: "chargingFlash") } }
+    @Published var volumeHUD: Bool { didSet { d.set(volumeHUD, forKey: "volumeHUD") } }
     @Published var showOnAllSpaces: Bool { didSet { d.set(showOnAllSpaces, forKey: "showOnAllSpaces") } }
     @Published var hideInFullScreen: Bool { didSet { d.set(hideInFullScreen, forKey: "hideInFullScreen") } }
+    @Published var weatherCity: String { didSet { d.set(weatherCity, forKey: "weatherCity") } }
+    @Published var fahrenheit: Bool { didSet { d.set(fahrenheit, forKey: "fahrenheit") } }
+    @Published var speechRate: Double { didSet { d.set(speechRate, forKey: "speechRate") } }
+    @Published var speechVoice: String { didSet { d.set(speechVoice, forKey: "speechVoice") } }
+    @Published var catchScreenshots: Bool { didSet { d.set(catchScreenshots, forKey: "catchScreenshots") } }
+    @Published var watchDownloads: Bool { didSet { d.set(watchDownloads, forKey: "watchDownloads") } }
+    @Published var downloadsToTray: Bool { didSet { d.set(downloadsToTray, forKey: "downloadsToTray") } }
 
     private init() {
         d.register(defaults: [
             "style": GlassStyle.liquid.rawValue,
-            "accentHex": "#5E9EFF",
-            "expandedWidth": 660.0,
-            "expandedHeight": 250.0,
-            "cornerRadius": 28.0,
-            "hoverDelay": 0.15,
+            "animStyle": AnimStyle.bouncy.rawValue,
+            "darkMode": true,
+            "accentHex": "#FF9F0A",
+            "expandedWidth2": 1060.0,
+            "expandedHeight2": 214.0,
+            "cornerRadius": 32.0,
+            "hoverDelay": 0.12,
             "openOnHover": true,
             "haptics": true,
             "showLiveActivities": true,
+            "showTabLabels": true,
             "showLyrics": true,
-            "lyricsInCollapsed": false,
             "pomodoroFocus": 25,
             "pomodoroShortBreak": 5,
             "pomodoroLongBreak": 15,
-            "clipboardLimit": 30,
+            "clipboardLimit": 40,
             "agentPort": 47823,
             "autoOpenOnAgentRequest": true,
             "meetingAlertMinutes": 5,
             "chargingFlash": true,
+            "volumeHUD": true,
             "showOnAllSpaces": true,
             "hideInFullScreen": false,
+            "weatherCity": "",
+            "fahrenheit": false,
+            "speechRate": 0.5,
+            "speechVoice": "",
+            "catchScreenshots": true,
+            "watchDownloads": true,
+            "downloadsToTray": false,
         ])
         style = GlassStyle(rawValue: d.string(forKey: "style") ?? "") ?? .liquid
-        accentHex = d.string(forKey: "accentHex") ?? "#5E9EFF"
-        expandedWidth = d.double(forKey: "expandedWidth")
-        expandedHeight = d.double(forKey: "expandedHeight")
+        animStyle = AnimStyle(rawValue: d.string(forKey: "animStyle") ?? "") ?? .bouncy
+        darkMode = d.bool(forKey: "darkMode")
+        accentHex = d.string(forKey: "accentHex") ?? "#FF9F0A"
+        expandedWidth = d.double(forKey: "expandedWidth2")
+        expandedHeight = d.double(forKey: "expandedHeight2")
         cornerRadius = d.double(forKey: "cornerRadius")
         hoverDelay = d.double(forKey: "hoverDelay")
         openOnHover = d.bool(forKey: "openOnHover")
         haptics = d.bool(forKey: "haptics")
         showLiveActivities = d.bool(forKey: "showLiveActivities")
+        showTabLabels = d.bool(forKey: "showTabLabels")
         showLyrics = d.bool(forKey: "showLyrics")
-        lyricsInCollapsed = d.bool(forKey: "lyricsInCollapsed")
         pomodoroFocus = d.integer(forKey: "pomodoroFocus")
         pomodoroShortBreak = d.integer(forKey: "pomodoroShortBreak")
         pomodoroLongBreak = d.integer(forKey: "pomodoroLongBreak")
@@ -125,16 +189,33 @@ final class AppSettings: ObservableObject {
         autoOpenOnAgentRequest = d.bool(forKey: "autoOpenOnAgentRequest")
         meetingAlertMinutes = d.integer(forKey: "meetingAlertMinutes")
         chargingFlash = d.bool(forKey: "chargingFlash")
+        volumeHUD = d.bool(forKey: "volumeHUD")
         showOnAllSpaces = d.bool(forKey: "showOnAllSpaces")
         hideInFullScreen = d.bool(forKey: "hideInFullScreen")
+        weatherCity = d.string(forKey: "weatherCity") ?? ""
+        fahrenheit = d.bool(forKey: "fahrenheit")
+        speechRate = d.double(forKey: "speechRate")
+        speechVoice = d.string(forKey: "speechVoice") ?? ""
+        catchScreenshots = d.bool(forKey: "catchScreenshots")
+        watchDownloads = d.bool(forKey: "watchDownloads")
+        downloadsToTray = d.bool(forKey: "downloadsToTray")
 
+        // Module order: Home always first for new installs; new modules get appended and switched on.
+        let known = Set(d.stringArray(forKey: "knownModules") ?? [])
         var order = (d.stringArray(forKey: "moduleOrder") ?? []).compactMap(Module.init(rawValue:))
+        if !order.contains(.home) { order.insert(.home, at: 0) }
         for m in Module.allCases where !order.contains(m) { order.append(m) }
         moduleOrder = order
-        if let enabled = d.stringArray(forKey: "enabledModules") {
-            enabledModules = Set(enabled.compactMap(Module.init(rawValue:)))
+        var enabled = d.stringArray(forKey: "enabledModules").map { Set($0.compactMap(Module.init(rawValue:))) }
+            ?? Set(Module.allCases)
+        for m in Module.allCases where !known.contains(m.rawValue) { enabled.insert(m) }
+        enabledModules = enabled
+        d.set(Module.allCases.map(\.rawValue), forKey: "knownModules")
+
+        if let w = d.stringArray(forKey: "homeWidgets") {
+            homeWidgets = Set(w.compactMap(HomeWidget.init(rawValue:)))
         } else {
-            enabledModules = Set(Module.allCases)
+            homeWidgets = [.music, .timer, .sound, .stats, .calendar]
         }
     }
 
@@ -144,15 +225,19 @@ final class AppSettings: ObservableObject {
     }
 
     var visibleModules: [Module] { moduleOrder.filter { enabledModules.contains($0) } }
-
     func isOn(_ m: Module) -> Bool { enabledModules.contains(m) }
+
+    func applyAppearance() {
+        NSApp?.appearance = darkMode ? NSAppearance(named: .darkAqua) : nil
+    }
 
     func resetAppearance() {
         style = .liquid
-        accentHex = "#5E9EFF"
-        expandedWidth = 660
-        expandedHeight = 250
-        cornerRadius = 28
+        animStyle = .bouncy
+        accentHex = "#FF9F0A"
+        expandedWidth = 1060
+        expandedHeight = 214
+        cornerRadius = 32
     }
 }
 
