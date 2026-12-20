@@ -6,8 +6,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        AppSettings.shared.applyAppearance()
         Notifier.requestAuth()
         NotchController.shared.setup()
+        SoundStore.shared.start()
+        WeatherStore.shared.start()
+        Watchers.start()
+        _ = TimerStore.shared
         MusicStore.shared.start()
         ClipboardStore.shared.start()
         CalendarStore.shared.start()
@@ -31,6 +36,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             ?? NSImage(systemSymbolName: "rectangle.topthird.inset.filled", accessibilityDescription: "NotchPilot")
         let menu = NSMenu()
         menu.addItem(withTitle: "Open Notch", action: #selector(openNotch), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Read Clipboard Aloud", action: #selector(speakClipboard), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",").target = self
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quit NotchPilot", action: #selector(quit), keyEquivalent: "q").target = self
@@ -39,6 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func openNotch() { NotchController.shared.expand(); NotchController.shared.pinned = false }
+    @objc private func speakClipboard() { TextToolStore.shared.speakClipboard() }
     @objc private func openSettings() { SettingsWindow.shared.show() }
     @objc private func quit() { NSApp.terminate(nil) }
 }
