@@ -103,3 +103,26 @@ Your day on a departures board. **Join** a Meet, Zoom, Teams, Webex or FaceTime 
 <td><img src="docs/agents.webp" alt="Agents tab"><br><b>Agents</b><br>What Claude Code and Codex have been up to.</td>
 </tr>
 </table>
+
+## Drop anything on it
+
+Start dragging a file and the notch lights up. Drop it on what you want done.
+
+<img src="docs/drop.webp" width="100%" alt="Drop shelf with Tray, AirDrop, Convert, Copy Text, Remove Background and Compress">
+
+Dragged text gets its own choices: read it aloud, rewrite it, or turn it into a to-do, a QR code or a note.
+
+<details>
+<summary><b>Everything the converter can do</b></summary>
+
+<br>
+
+| From | To |
+|---|---|
+| Pictures | PNG, JPG, HEIC, TIFF, PDF |
+| Video | MP4, MOV, GIF, M4A |
+| PDF | TXT, or a PNG or JPG of each page |
+| Text, Markdown, RTF, HTML | PDF, TXT |
+| Sound | M4A |
+
+</details>
