@@ -60,3 +60,9 @@ What's going on sits quietly on both sides of the notch.
 A turntable that spins with your song, in the colours of its cover. Lyrics follow along line by line, and clicking a line jumps to it. Works with Apple Music and Spotify.
 
 <img src="docs/music.webp" width="100%" alt="Music tab with a glass turntable, player controls and synced lyrics">
+
+### System
+
+How hard your Mac is working: every core, memory, graphics, battery, storage, network and the apps using the most.
+
+<img src="docs/stats.webp" width="100%" alt="System tab with live processor, memory, graphics, battery, storage and network readings">
