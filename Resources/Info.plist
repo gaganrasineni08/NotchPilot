@@ -6,16 +6,19 @@
     <key>CFBundleDisplayName</key><string>NotchPilot</string>
     <key>CFBundleIdentifier</key><string>app.notchpilot.NotchPilot</string>
     <key>CFBundleExecutable</key><string>NotchPilot</string>
+    <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.2.0</string>
-    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleShortVersionString</key><string>0.3.0</string>
+    <key>CFBundleVersion</key><string>3</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
     <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
     <key>NSCameraUsageDescription</key><string>NotchPilot shows a camera mirror in the notch while you have it open.</string>
-    <key>NSCalendarsFullAccessUsageDescription</key><string>NotchPilot shows your next meetings and join buttons in the notch.</string>
-    <key>NSCalendarsUsageDescription</key><string>NotchPilot shows your next meetings and join buttons in the notch.</string>
-    <key>NSAppleEventsUsageDescription</key><string>NotchPilot reads what's playing in Music or Spotify and controls playback.</string>
+    <key>NSCalendarsFullAccessUsageDescription</key><string>NotchPilot shows your next events with a button to join calls, and adds the events you type.</string>
+    <key>NSCalendarsUsageDescription</key><string>NotchPilot shows your next events with a button to join calls, and adds the events you type.</string>
+    <key>NSLocationUsageDescription</key><string>NotchPilot uses your rough location once to show local weather.</string>
+    <key>NSLocationWhenInUseUsageDescription</key><string>NotchPilot uses your rough location once to show local weather.</string>
+    <key>NSAppleEventsUsageDescription</key><string>NotchPilot shows what is playing in Music or Spotify and controls it, and switches Dark Mode when you ask it to.</string>
 </dict>
 </plist>
