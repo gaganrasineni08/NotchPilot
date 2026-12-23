@@ -136,3 +136,16 @@ When Claude Code wants to run something, the notch turns amber and shows you the
 Turn it on in **Settings → AI agents → Connect Claude Code**. This adds small scripts to `~/.notchpilot/` and hooks to `~/.claude/settings.json`, after saving a backup of that file. If NotchPilot isn't running, Claude Code asks in the terminal as before.
 
 For Codex, add the line that Settings shows you to `~/.codex/config.toml`, and its finished turns appear too.
+
+## Make it yours
+
+- **Three materials:** Liquid Glass with a see-through slider, Notch Black, or Tinted Frost
+- **Size, corners, accent colour** and three kinds of motion
+- **Tabs and Home cards:** switch them off or change their order
+- **Quiet when you want it:** choose what may appear beside the closed notch
+
+| Keys | |
+|---|---|
+| <kbd>⌃</kbd> <kbd>⌥</kbd> <kbd>N</kbd> | Open or close from anywhere (you can change it) |
+| <kbd>←</kbd> <kbd>→</kbd> or <kbd>1</kbd>–<kbd>9</kbd> | Switch tabs |
+| <kbd>esc</kbd> | Close |
