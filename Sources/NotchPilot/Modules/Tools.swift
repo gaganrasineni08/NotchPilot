@@ -2,6 +2,7 @@ import SwiftUI
 import AppKit
 import CoreAudio
 import AudioToolbox
+import CoreImage
 import IOKit.pwr_mgt
 
 // MARK: - Sound (CoreAudio)
@@ -19,8 +20,12 @@ final class SoundStore: ObservableObject {
     @Published var deviceName = "Speakers"
     @Published var devices: [AudioDevice] = []
     @Published var deviceID: AudioDeviceID = 0
+    @Published var micMuted = false
+    @Published var hasMic = false
 
     private var timer: Timer?
+    private var micVolumeBeforeMute: Float32 = 0.75
+    private var micPolls = 0
     private var lastVolume: Double = -1
     private var lastMuted: Bool?
     private var settingFromUI = Date.distantPast
@@ -96,13 +101,144 @@ final class SoundStore: ObservableObject {
         return m != 0
     }
 
+    // MARK: microphone
+
+    private static func defaultInput() -> AudioDeviceID {
+        var id = AudioDeviceID(0)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        var a = addr(kAudioHardwarePropertyDefaultInputDevice)
+        AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, &size, &id)
+        return id
+    }
+
+    private static func settable(_ id: AudioDeviceID, _ a: inout AudioObjectPropertyAddress) -> Bool {
+        var ok = DarwinBoolean(false)
+        return AudioObjectHasProperty(id, &a) && AudioObjectIsPropertySettable(id, &a, &ok) == noErr && ok.boolValue
+    }
+
+    private func readMic() {
+        let id = Self.defaultInput()
+        let there = id != 0
+        if hasMic != there { hasMic = there }
+        guard there else { if micMuted { micMuted = false }; return }
+        var muted = false
+        var m = UInt32(0), v = Float32(1)
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        var a = Self.addr(kAudioDevicePropertyMute, kAudioDevicePropertyScopeInput)
+        if AudioObjectHasProperty(id, &a), AudioObjectGetPropertyData(id, &a, 0, nil, &size, &m) == noErr, m != 0 { muted = true }
+        var b = Self.addr(kAudioHardwareServiceDeviceProperty_VirtualMainVolume, kAudioDevicePropertyScopeInput)
+        size = UInt32(MemoryLayout<Float32>.size)
+        if AudioObjectHasProperty(id, &b), AudioObjectGetPropertyData(id, &b, 0, nil, &size, &v) == noErr, v < 0.001 { muted = true }
+        if micMuted != muted { micMuted = muted }
+    }
+
+    /// Mutes the microphone for every app at once, whichever call you are in.
+    func toggleMic() {
+        if Demo.on { micMuted.toggle(); return }
+        let id = Self.defaultInput()
+        guard id != 0 else { return }
+        let mute = !micMuted
+        var done = false
+        var a = Self.addr(kAudioDevicePropertyMute, kAudioDevicePropertyScopeInput)
+        if Self.settable(id, &a) {
+            var m = UInt32(mute ? 1 : 0)
+            done = AudioObjectSetPropertyData(id, &a, 0, nil, UInt32(MemoryLayout<UInt32>.size), &m) == noErr
+        }
+        // Not every microphone has a mute switch: turn its input level down to zero instead.
+        var b = Self.addr(kAudioHardwareServiceDeviceProperty_VirtualMainVolume, kAudioDevicePropertyScopeInput)
+        if !done || !mute, Self.settable(id, &b) {
+            var v = Float32(0)
+            var size = UInt32(MemoryLayout<Float32>.size)
+            AudioObjectGetPropertyData(id, &b, 0, nil, &size, &v)
+            if mute {
+                if v > 0.01 { micVolumeBeforeMute = v }
+                v = 0
+            } else if v < 0.01 { v = micVolumeBeforeMute }
+            done = AudioObjectSetPropertyData(id, &b, 0, nil, size, &v) == noErr || done
+        }
+        readMic()
+        let ok = done
+        onMain {
+            NotchController.shared.showFlash(ok
+                ? Flash(icon: mute ? "mic.slash.fill" : "mic.fill", text: mute ? "Muted" : "Mic on", color: mute ? .red : .green)
+                : Flash(icon: "mic.fill", text: "Can't mute this mic", color: .orange, wide: true), seconds: 1.8)
+        }
+    }
+
+    // MARK: headphones
+
+    static func isBluetooth(_ id: AudioDeviceID) -> Bool {
+        var t = UInt32(0)
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        var a = addr(kAudioDevicePropertyTransportType)
+        AudioObjectGetPropertyData(id, &a, 0, nil, &size, &t)
+        return t == kAudioDeviceTransportTypeBluetooth || t == kAudioDeviceTransportTypeBluetoothLE
+    }
+
+    static func symbol(for name: String, bluetooth: Bool) -> String {
+        let n = name.lowercased()
+        if n.contains("airpods max") { return "airpodsmax" }
+        if n.contains("airpods pro") { return "airpodspro" }
+        if n.contains("airpods") { return "airpods" }
+        if n.contains("beats") { return "beats.headphones" }
+        if n.contains("homepod") { return "homepod.fill" }
+        if n.contains("tv") || n.contains("display") || n.contains("hdmi") { return "tv.fill" }
+        if n.contains("speaker") && !bluetooth { return "laptopcomputer" }
+        return bluetooth ? "headphones" : "hifispeaker.fill"
+    }
+
+    /// Sound moved to another device: say so in the notch, with the battery level when it is a headset.
+    private func announce(_ id: AudioDeviceID, _ name: String) {
+        let bt = Self.isBluetooth(id)
+        onMain {
+            NotchController.shared.showFlash(Flash(icon: Self.symbol(for: name, bluetooth: bt), text: name, color: bt ? .cyan : .white,
+                                                   wide: true, detail: bt ? "Connected" : "Sound"), seconds: bt ? 6 : 2.5)
+        }
+        guard bt else { return }
+        DispatchQueue.global(qos: .utility).async {
+            guard let level = Self.batteryLevel(of: name) else { return }
+            onMain {
+                guard NotchController.shared.flash?.text == name else { return }
+                NotchController.shared.updateFlash(seconds: 4) { $0.detail = "\(level)%"; $0.ring = Double(level) / 100 }
+            }
+        }
+    }
+
+    /// Lowest battery reading macOS reports for a connected Bluetooth device.
+    private static func batteryLevel(of name: String) -> Int? {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/sbin/system_profiler")
+        p.arguments = ["SPBluetoothDataType", "-json"]
+        let pipe = Pipe()
+        p.standardOutput = pipe
+        p.standardError = FileHandle.nullDevice
+        guard (try? p.run()) != nil else { return nil }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let sections = root["SPBluetoothDataType"] as? [[String: Any]] else { return nil }
+        for sec in sections {
+            for entry in sec["device_connected"] as? [[String: Any]] ?? [] {
+                guard let info = entry[name] as? [String: Any] else { continue }
+                let levels = ["device_batteryLevelLeft", "device_batteryLevelRight", "device_batteryLevelMain", "device_batteryLevel"]
+                    .compactMap { info[$0] as? String }.compactMap { Int($0.filter(\.isNumber)) }
+                return levels.min()
+            }
+        }
+        return nil
+    }
+
     private func poll() {
+        micPolls += 1
+        if micPolls % 3 == 1 { readMic() }
         let id = Self.defaultOutput()
         if id != deviceID {
+            let first = deviceID == 0
             deviceID = id
             deviceName = Self.name(of: id)
             refreshDevices()
             lastVolume = -1
+            if !first && id != 0 && AppSettings.shared.deviceAlerts { announce(id, deviceName) }
         }
         guard let v = readVolume(id) else { return }
         let m = readMute(id)
@@ -126,6 +262,7 @@ final class SoundStore: ObservableObject {
     func setVolume(_ v: Double) {
         settingFromUI = Date()
         volume = v
+        if Demo.on { return }
         var f = Float32(v)
         let size = UInt32(MemoryLayout<Float32>.size)
         var a = Self.addr(kAudioHardwareServiceDeviceProperty_VirtualMainVolume, kAudioDevicePropertyScopeOutput)
@@ -139,6 +276,7 @@ final class SoundStore: ObservableObject {
 
     func toggleMute() {
         settingFromUI = Date()
+        if Demo.on { muted.toggle(); return }
         var m = UInt32(muted ? 0 : 1)
         var a = Self.addr(kAudioDevicePropertyMute, kAudioDevicePropertyScopeOutput)
         AudioObjectSetPropertyData(deviceID, &a, 0, nil, UInt32(MemoryLayout<UInt32>.size), &m)
@@ -146,6 +284,7 @@ final class SoundStore: ObservableObject {
     }
 
     func setDefault(_ d: AudioDevice) {
+        if Demo.on { return }
         var id = d.id
         var a = Self.addr(kAudioHardwarePropertyDefaultOutputDevice)
         AudioObjectSetPropertyData(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil,
@@ -159,6 +298,77 @@ final class SoundStore: ObservableObject {
     }
 }
 
+// MARK: - QR codes
+
+final class QRStore: ObservableObject {
+    static let shared = QRStore()
+    @Published var text = ""
+    @Published var image: NSImage?
+
+    /// False when the text is too long to fit in a QR code.
+    @discardableResult
+    func make(_ s: String) -> Bool {
+        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty, let f = CIFilter(name: "CIQRCodeGenerator") else { return false }
+        f.setValue(Data(t.utf8), forKey: "inputMessage")
+        f.setValue(t.utf8.count > 400 ? "L" : "M", forKey: "inputCorrectionLevel")
+        guard let out = f.outputImage, out.extent.width > 1 else { return false }
+        let big = out.transformed(by: CGAffineTransform(scaleX: 16, y: 16))
+        guard let cg = CIContext().createCGImage(big, from: big.extent) else { return false }
+        text = t
+        image = NSImage(cgImage: cg, size: big.extent.size)
+        return true
+    }
+
+    func clear() { text = ""; image = nil }
+
+    func copy() {
+        guard let image else { return }
+        board.clearContents()
+        board.writeObjects([image])
+        onMain { NotchController.shared.showFlash(Flash(icon: "qrcode", text: "Copied", color: .white), seconds: 1.5) }
+    }
+
+    func saveToTray() {
+        guard let tiff = image?.tiffRepresentation, let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else { return }
+        let u = FileActions.output("QR code", "png")
+        guard (try? png.write(to: u)) != nil else { return }
+        TrayStore.shared.add([u])
+        onMain { NotchController.shared.showFlash(Flash(icon: "tray.and.arrow.down.fill", text: "In Tray", color: .white), seconds: 1.5) }
+    }
+}
+
+// MARK: - Exchange rates
+
+/// Daily European Central Bank rates from frankfurter.dev. Fetched only once someone types a currency
+/// conversion; the amounts themselves never leave the Mac.
+final class RatesStore: ObservableObject {
+    static let shared = RatesStore()
+    @Published var rates: [String: Double] = (prefs.dictionary(forKey: "fxRates") as? [String: Double]) ?? [:]
+    @Published var failed = false
+    private var loading = false
+
+    func loadIfNeeded() {
+        let d = prefs
+        let fresh = (d.object(forKey: "fxDate") as? Date).map { Date().timeIntervalSince($0) < 12 * 3600 } ?? false
+        guard !loading, rates.isEmpty || !fresh else { return }
+        loading = true
+        URLSession.shared.dataTask(with: URL(string: "https://api.frankfurter.dev/v1/latest?base=USD")!) { data, _, _ in
+            let obj = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            let r = (obj?["rates"] as? [String: Any])?.compactMapValues { ($0 as? NSNumber)?.doubleValue }
+            DispatchQueue.main.async {
+                self.loading = false
+                guard var r, !r.isEmpty else { self.failed = self.rates.isEmpty; return }
+                r["USD"] = 1
+                self.failed = false
+                self.rates = r
+                d.set(r, forKey: "fxRates")
+                d.set(Date(), forKey: "fxDate")
+            }
+        }.resume()
+    }
+}
+
 // MARK: - Quick tools
 
 final class ToolsStore: ObservableObject {
@@ -166,13 +376,20 @@ final class ToolsStore: ObservableObject {
 
     @Published var keepAwake = false
     @Published var keepAwakeUntil: Date?
-    @Published var colors: [String] = UserDefaults.standard.stringArray(forKey: "pickedColors") ?? [] {
-        didSet { UserDefaults.standard.set(colors, forKey: "pickedColors") }
+    @Published var colors: [String] = prefs.stringArray(forKey: "pickedColors") ?? [] {
+        didSet { prefs.set(colors, forKey: "pickedColors") }
     }
     @Published var desktopIconsHidden: Bool = {
         (CFPreferencesCopyAppValue("CreateDesktop" as CFString, "com.apple.finder" as CFString) as? Bool) == false
     }()
-    @Published var status = ""
+    /// A message for the display above the keys. It goes away on its own.
+    @Published var status = "" {
+        didSet {
+            guard !status.isEmpty else { return }
+            let said = status
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in if self?.status == said { self?.status = "" } }
+        }
+    }
 
     private var assertion: IOPMAssertionID = 0
     private var awakeTimer: Timer?
@@ -204,25 +421,30 @@ final class ToolsStore: ObservableObject {
     }
 
     @MainActor func pickColor() {
+        if Demo.on { Demo.note("pick a colour"); return }
         NotchController.shared.collapse()
         NSApp.activate(ignoringOtherApps: true)
-        NSColorSampler().show { [weak self] c in
-            guard let self, let c = c?.usingColorSpace(.sRGB) else { return }
-            let hex = String(format: "#%02X%02X%02X", Int(c.redComponent * 255), Int(c.greenComponent * 255), Int(c.blueComponent * 255))
-            self.copy(hex)
-            self.colors.removeAll { $0 == hex }
-            self.colors.insert(hex, at: 0)
-            if self.colors.count > 12 { self.colors.removeLast() }
-            onMain { NotchController.shared.showFlash(Flash(icon: "eyedropper.full", text: hex, color: Color(hex: hex)), seconds: 3) }
+        NSColorSampler().show { picked in
+            guard let c = picked?.usingColorSpace(.sRGB) else { return }
+            let hex = String(format: "#%02X%02X%02X", Int((c.redComponent * 255).rounded()), Int((c.greenComponent * 255).rounded()), Int((c.blueComponent * 255).rounded()))
+            onMain {
+                let t = ToolsStore.shared
+                t.copy(hex)
+                t.colors.removeAll { $0 == hex }
+                t.colors.insert(hex, at: 0)
+                if t.colors.count > 12 { t.colors.removeLast() }
+                NotchController.shared.showFlash(Flash(icon: "eyedropper.full", text: hex, color: Color(hex: hex)), seconds: 3)
+            }
         }
     }
 
     func copy(_ s: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(s, forType: .string)
+        board.clearContents()
+        board.setString(s, forType: .string)
     }
 
     func toggleDarkMode() {
+        if Demo.on { Demo.note("switch dark mode"); return }
         DispatchQueue.global().async {
             var err: NSDictionary?
             NSAppleScript(source: "tell application \"System Events\" to tell appearance preferences to set dark mode to not dark mode")?
@@ -246,7 +468,17 @@ final class ToolsStore: ObservableObject {
 
     func sleepDisplay() { run("/usr/bin/pmset", ["displaysleepnow"]) }
 
+    /// Straight to the lock screen, the way the Apple menu does it. Sending ⌃⌘Q instead would need the Accessibility permission.
+    func lock() {
+        if Demo.on { Demo.note("lock"); return }
+        typealias Lock = @convention(c) () -> Int32
+        if let login = dlopen("/System/Library/PrivateFrameworks/login.framework/Versions/Current/login", RTLD_NOW), let f = dlsym(login, "SACLockScreenImmediate") {
+            _ = unsafeBitCast(f, to: Lock.self)()
+        } else { sleepDisplay() }
+    }
+
     func run(_ path: String, _ args: [String]) {
+        if Demo.on { Demo.note(([path] + args).joined(separator: " ")); return }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: path)
         p.arguments = args
@@ -276,6 +508,7 @@ final class FolderWatcher {
 
     private let queue = DispatchQueue(label: "notchpilot.folderwatch", qos: .utility)
     private var scanning = false
+    private var lastChange: Date?
 
     func startWatching() {
         // Scans run off the main thread: the first read of Desktop/Downloads can trigger a
@@ -291,6 +524,11 @@ final class FolderWatcher {
     }
 
     private func scan() {
+        // Listing a big Downloads folder every second and a half is wasteful: skip it unless something changed
+        // or a new file is still being written.
+        let changed = (try? FileManager.default.attributesOfItem(atPath: folder().path))?[.modificationDate] as? Date
+        if let changed, changed == lastChange, seen.isEmpty { return }
+        lastChange = changed
         let keys: [URLResourceKey] = [.creationDateKey, .fileSizeKey, .isDirectoryKey]
         guard let items = try? FileManager.default.contentsOfDirectory(at: folder(), includingPropertiesForKeys: keys,
                                                                        options: [.skipsHiddenFiles]) else { return }
@@ -357,103 +595,5 @@ enum Watchers {
             })
         screenshots?.startWatching()
         downloads?.startWatching()
-    }
-}
-
-// MARK: - Tools tab
-
-struct ToolsView: View {
-    @ObservedObject var t = ToolsStore.shared
-    @ObservedObject var sound = SoundStore.shared
-    @ObservedObject var s = AppSettings.shared
-
-    var body: some View {
-        HStack(spacing: 14) {
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 150), spacing: 10), count: 4), spacing: 10) {
-                ToolTile(icon: "cup.and.saucer.fill", title: "Keep Awake",
-                         subtitle: t.keepAwake ? (t.keepAwakeUntil.map { "until \($0.formatted(date: .omitted, time: .shortened))" } ?? "On") : "Off",
-                         on: t.keepAwake) { t.setKeepAwake(!t.keepAwake) }
-                    .contextMenu {
-                        Button("For 30 minutes") { t.setKeepAwake(true, minutes: 30) }
-                        Button("For 1 hour") { t.setKeepAwake(true, minutes: 60) }
-                        Button("For 2 hours") { t.setKeepAwake(true, minutes: 120) }
-                        Button("Until turned off") { t.setKeepAwake(true) }
-                    }
-                ToolTile(icon: "eyedropper.full", title: "Colour Picker", subtitle: t.colors.first ?? "Pick from screen",
-                         on: false) { t.pickColor() }
-                ToolTile(icon: "circle.lefthalf.filled", title: "Dark Mode", subtitle: "Toggle system", on: false) {
-                    t.toggleDarkMode()
-                }
-                ToolTile(icon: "menubar.dock.rectangle", title: "Desktop Icons",
-                         subtitle: t.desktopIconsHidden ? "Hidden" : "Visible", on: t.desktopIconsHidden) { t.toggleDesktopIcons() }
-                ToolTile(icon: "camera.viewfinder", title: "Screenshot", subtitle: "Area or window", on: false) { t.screenshot() }
-                ToolTile(icon: "speaker.wave.2.bubble.fill", title: "Speak Clipboard", subtitle: "Read it aloud", on: false) {
-                    TextToolStore.shared.speakClipboard()
-                }
-                ToolTile(icon: "moon.zzz.fill", title: "Sleep Display", subtitle: "Turn screen off", on: false) { t.sleepDisplay() }
-                ToolTile(icon: "lock.fill", title: "Lock Screen", subtitle: "Ctrl ⌘ Q", on: false) {
-                    t.run("/usr/bin/osascript", ["-e", "tell application \"System Events\" to keystroke \"q\" using {control down, command down}"])
-                }
-            }
-            .frame(maxWidth: .infinity)
-            VDivider()
-            VStack(alignment: .leading, spacing: 8) {
-                WidgetLabel(text: "Picked colours")
-                if t.colors.isEmpty {
-                    Text("Use the colour picker; the hex code is copied for you.")
-                        .font(.system(size: 11)).foregroundStyle(.white.opacity(0.45))
-                } else {
-                    LazyVGrid(columns: Array(repeating: GridItem(.fixed(30), spacing: 6), count: 5), spacing: 6) {
-                        ForEach(t.colors, id: \.self) { hex in
-                            RoundedRectangle(cornerRadius: 8).fill(Color(hex: hex)).frame(width: 30, height: 30)
-                                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.white.opacity(0.2)))
-                                .onTapGesture {
-                                    t.copy(hex)
-                                    NotchController.shared.showFlash(Flash(icon: "doc.on.doc.fill", text: hex, color: Color(hex: hex)))
-                                }
-                                .help("\(hex) — click to copy")
-                        }
-                    }
-                }
-                if !t.status.isEmpty {
-                    Text(t.status).font(.system(size: 10)).foregroundStyle(.orange)
-                }
-                Spacer()
-            }
-            .frame(width: 190)
-        }
-    }
-}
-
-struct ToolTile: View {
-    var icon: String
-    var title: String
-    var subtitle: String
-    var on: Bool
-    var action: () -> Void
-    @ObservedObject var s = AppSettings.shared
-    @Local private var hover = false
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 10) {
-                Image(systemName: icon).font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(on ? .black : .white)
-                    .frame(width: 34, height: 34)
-                    .background(on ? s.accent : Color.white.opacity(0.12), in: Circle())
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title).font(.system(size: 12, weight: .bold)).lineLimit(1)
-                    Text(subtitle).font(.system(size: 10.5)).foregroundStyle(.white.opacity(0.5)).lineLimit(1)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 10)
-            .frame(maxWidth: .infinity, minHeight: 54, maxHeight: 54, alignment: .leading)
-            .background(Color.white.opacity(hover ? 0.12 : 0.06), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.white.opacity(on ? 0.0 : 0.05)))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(PressStyle())
-        .onHover { hover = $0 }
     }
 }
