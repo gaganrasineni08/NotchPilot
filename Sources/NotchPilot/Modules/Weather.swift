@@ -1,14 +1,15 @@
 import SwiftUI
 import AppKit
+import CoreLocation
 
 struct WeatherHour: Identifiable { let id = UUID(); let label: String; let temp: Double; let code: Int; let isDay: Bool }
 struct WeatherDay: Identifiable { let id = UUID(); let label: String; let high: Double; let low: Double; let code: Int }
 
-/// Forecast from Open-Meteo (free, no key). Only the city you type is sent.
-final class WeatherStore: ObservableObject {
+/// Forecast from Open-Meteo (free, no key). Only the city you type, or your rough location if you ask for it, is sent.
+final class WeatherStore: NSObject, ObservableObject, CLLocationManagerDelegate {
     static let shared = WeatherStore()
 
-    @Published var place = UserDefaults.standard.string(forKey: "weatherPlace") ?? ""
+    @Published var place = prefs.string(forKey: "weatherPlace") ?? ""
     @Published var temp: Double?
     @Published var feels: Double?
     @Published var code = 0
@@ -19,11 +20,83 @@ final class WeatherStore: ObservableObject {
     @Published var low: Double?
     @Published var sunrise = ""
     @Published var sunset = ""
+    /// How far the sun has travelled between sunrise (0) and sunset (1) at that place; nil at night.
+    @Published var sun: Double?
     @Published var hours: [WeatherHour] = []
     @Published var days: [WeatherDay] = []
     @Published var status = ""
     @Published var updated: Date?
+    @Published var locating = false
     private var timer: Timer?
+    private var locator: CLLocationManager?
+
+    // MARK: "Use my location"
+
+    func useMyLocation() {
+        let l = locator ?? CLLocationManager()
+        locator = l
+        l.delegate = self
+        l.desiredAccuracy = kCLLocationAccuracyKilometer
+        locating = true
+        status = ""
+        switch l.authorizationStatus {
+        case .notDetermined: l.requestWhenInUseAuthorization()
+        case .denied, .restricted: locationFailed("Location is off for NotchPilot in Privacy & Security")
+        default: l.requestLocation()
+        }
+    }
+
+    func locationManagerDidChangeAuthorization(_ m: CLLocationManager) {
+        guard locating else { return }
+        switch m.authorizationStatus {
+        case .notDetermined: break
+        case .denied, .restricted: locationFailed("Location is off for NotchPilot in Privacy & Security")
+        default: m.requestLocation()
+        }
+    }
+
+    func locationManager(_ m: CLLocationManager, didUpdateLocations locs: [CLLocation]) {
+        guard locating, let l = locs.last else { return }
+        locating = false
+        // About a kilometre is plenty for weather.
+        let lat = (l.coordinate.latitude * 100).rounded() / 100, lon = (l.coordinate.longitude * 100).rounded() / 100
+        CLGeocoder().reverseGeocodeLocation(l) { marks, _ in
+            let place = marks?.first
+            let city = place?.locality ?? place?.administrativeArea ?? "My location"
+            let name = [city, place?.isoCountryCode].compactMap { $0 }.joined(separator: ", ")
+            DispatchQueue.main.async {
+                let d = prefs
+                AppSettings.shared.weatherCity = city
+                d.set(lat, forKey: "weatherLat"); d.set(lon, forKey: "weatherLon")
+                d.set(city, forKey: "weatherCityKey"); d.set(name, forKey: "weatherPlace")
+                self.place = name
+                self.fetch(lat: lat, lon: lon)
+            }
+        }
+    }
+
+    func locationManager(_ m: CLLocationManager, didFailWithError error: Error) {
+        locationFailed("Couldn't find your location. Type a city instead")
+    }
+
+    private func locationFailed(_ s: String) {
+        DispatchQueue.main.async { self.locating = false; self.status = s }
+    }
+
+    /// Sky colours for the current conditions.
+    static func gradient(_ code: Int, day: Bool) -> [Color] {
+        if !day {
+            return code <= 2 ? [Color(hex: "#1B2A6B"), Color(hex: "#5B3FA8")] : [Color(hex: "#1D2740"), Color(hex: "#3C4A6B")]
+        }
+        switch code {
+        case 0, 1: return [Color(hex: "#1E8BFF"), Color(hex: "#6FD6FF")]
+        case 2: return [Color(hex: "#3C82D8"), Color(hex: "#8FC1EA")]
+        case 3, 45, 48: return [Color(hex: "#5A6B82"), Color(hex: "#93A3B8")]
+        case 71...77, 85, 86: return [Color(hex: "#6E9CC9"), Color(hex: "#C9E1F5")]
+        case 95...99: return [Color(hex: "#3B2F73"), Color(hex: "#7A5CC7")]
+        default: return [Color(hex: "#2F5E8F"), Color(hex: "#5E93C4")]
+        }
+    }
 
     func start() {
         refresh()
@@ -34,14 +107,14 @@ final class WeatherStore: ObservableObject {
 
     func setCity(_ city: String) {
         AppSettings.shared.weatherCity = city
-        UserDefaults.standard.removeObject(forKey: "weatherLat")
+        prefs.removeObject(forKey: "weatherLat")
         refresh()
     }
 
     func refresh() {
         let city = AppSettings.shared.weatherCity.trimmingCharacters(in: .whitespaces)
         guard !city.isEmpty else { status = "Set your city"; return }
-        let d = UserDefaults.standard
+        let d = prefs
         if d.object(forKey: "weatherLat") != nil, d.string(forKey: "weatherCityKey") == city {
             fetch(lat: d.double(forKey: "weatherLat"), lon: d.double(forKey: "weatherLon"))
             return
@@ -87,7 +160,7 @@ final class WeatherStore: ObservableObject {
                 let days = h["is_day"] as? [Int] ?? []
                 let start = times.firstIndex { $0 >= String(now.prefix(13)) } ?? 0
                 self.hours = (start..<min(start + 10, times.count)).map { i in
-                    WeatherHour(label: i == start ? "Now" : String(times[i].suffix(5).prefix(2)),
+                    WeatherHour(label: i == start ? "Now" : Self.clock(String(times[i].suffix(5)), minutes: false),
                                 temp: temps[i], code: codes[i], isDay: i < days.count ? days[i] == 1 : true)
                 }
             }
@@ -101,9 +174,13 @@ final class WeatherStore: ObservableObject {
                 }
                 self.high = hi.first
                 self.low = lo.first
-                self.sunrise = ((dd["sunrise"] as? [String])?.first).map { String($0.suffix(5)) } ?? ""
-                self.sunset = ((dd["sunset"] as? [String])?.first).map { String($0.suffix(5)) } ?? ""
+                self.sunrise = ((dd["sunrise"] as? [String])?.first).map { Self.clock(String($0.suffix(5)), minutes: true) } ?? ""
+                self.sunset = ((dd["sunset"] as? [String])?.first).map { Self.clock(String($0.suffix(5)), minutes: true) } ?? ""
             }
+            if let dd = obj["daily"] as? [String: Any], let r = Self.minutes((dd["sunrise"] as? [String])?.first),
+               let e = Self.minutes((dd["sunset"] as? [String])?.first), let n = Self.minutes(now), e > r, n >= r, n <= e {
+                self.sun = Double(n - r) / Double(e - r)
+            } else { self.sun = self.isDay ? 0.5 : nil }
             self.updated = Date()
             self.status = ""
         }
@@ -114,6 +191,19 @@ final class WeatherStore: ObservableObject {
             let obj = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
             DispatchQueue.main.async { done(obj) }
         }.resume()
+    }
+
+    /// Minutes since midnight from "2026-05-01T18:05".
+    private static func minutes(_ stamp: String?) -> Int? {
+        let p = (stamp ?? "").suffix(5).split(separator: ":").compactMap { Int($0) }
+        return p.count == 2 ? p[0] * 60 + p[1] : nil
+    }
+
+    /// "18:05" in the way this Mac writes times ("6:05 PM", "18:05").
+    static func clock(_ hhmm: String, minutes: Bool) -> String {
+        let p = hhmm.split(separator: ":").compactMap { Int($0) }
+        guard p.count == 2, let d = Calendar.current.date(bySettingHour: p[0], minute: p[1], second: 0, of: Date()) else { return hhmm }
+        return minutes ? d.formatted(date: .omitted, time: .shortened) : d.formatted(.dateTime.hour())
     }
 
     static func symbol(_ code: Int, day: Bool = true) -> String {
@@ -149,78 +239,3 @@ final class WeatherStore: ObservableObject {
 }
 
 func deg(_ v: Double?) -> String { v.map { "\(Int($0.rounded()))°" } ?? "—" }
-
-struct WeatherView: View {
-    @ObservedObject var w = WeatherStore.shared
-    @ObservedObject var s = AppSettings.shared
-    @Local private var city = ""
-
-    var body: some View {
-        if s.weatherCity.isEmpty {
-            VStack(spacing: 10) {
-                EmptyHint(icon: "cloud.sun.fill", text: "Which city should NotchPilot show weather for?")
-                HStack {
-                    TextField("City, e.g. Hyderabad", text: $city).textFieldStyle(.plain)
-                        .padding(8).frame(width: 240)
-                        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
-                        .onSubmit { w.setCity(city) }
-                    PillButton(title: "Show weather", color: s.accent) { w.setCity(city) }
-                }
-                Spacer()
-            }
-        } else {
-            HStack(spacing: 16) {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "location.fill").font(.system(size: 9))
-                        Text(w.place.isEmpty ? s.weatherCity : w.place).lineLimit(1)
-                        Button { w.refresh() } label: { Image(systemName: "arrow.clockwise").font(.system(size: 9)) }.buttonStyle(.plain)
-                    }
-                    .font(.system(size: 11, weight: .semibold)).foregroundStyle(.white.opacity(0.6))
-                    HStack(alignment: .center, spacing: 10) {
-                        Image(systemName: WeatherStore.symbol(w.code, day: w.isDay))
-                            .symbolRenderingMode(.multicolor).font(.system(size: 38))
-                        Text(deg(w.temp)).font(.system(size: 48, weight: .semibold, design: .rounded))
-                    }
-                    Text(WeatherStore.describe(w.code)).font(.system(size: 13, weight: .semibold))
-                    Text("H \(deg(w.high))  L \(deg(w.low))  ·  Feels \(deg(w.feels))")
-                        .font(.system(size: 11)).foregroundStyle(.white.opacity(0.55))
-                    HStack(spacing: 10) {
-                        Label("\(Int(w.humidity))%", systemImage: "humidity.fill")
-                        Label("\(Int(w.wind)) km/h", systemImage: "wind")
-                        Label(w.sunset, systemImage: "sunset.fill")
-                    }
-                    .font(.system(size: 10.5)).foregroundStyle(.white.opacity(0.55))
-                    if !w.status.isEmpty { Text(w.status).font(.system(size: 10)).foregroundStyle(.orange) }
-                }
-                .frame(width: 250, alignment: .leading)
-                VDivider()
-                VStack(alignment: .leading, spacing: 10) {
-                    WidgetLabel(text: "Next hours")
-                    HStack(spacing: 0) {
-                        ForEach(w.hours) { h in
-                            VStack(spacing: 6) {
-                                Text(h.label).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(.white.opacity(0.6))
-                                Image(systemName: WeatherStore.symbol(h.code, day: h.isDay)).symbolRenderingMode(.multicolor)
-                                    .font(.system(size: 15)).frame(height: 18)
-                                Text(deg(h.temp)).font(.system(size: 12, weight: .semibold))
-                            }
-                            .frame(maxWidth: .infinity)
-                        }
-                    }
-                    WidgetLabel(text: "This week")
-                    HStack(spacing: 0) {
-                        ForEach(w.days) { d in
-                            HStack(spacing: 5) {
-                                Text(d.label).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(.white.opacity(0.6))
-                                Image(systemName: WeatherStore.symbol(d.code)).symbolRenderingMode(.multicolor).font(.system(size: 12))
-                                Text("\(deg(d.high))/\(deg(d.low))").font(.system(size: 10.5))
-                            }
-                            .frame(maxWidth: .infinity)
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
