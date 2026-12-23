@@ -149,3 +149,37 @@ For Codex, add the line that Settings shows you to `~/.codex/config.toml`, and i
 | <kbd>⌃</kbd> <kbd>⌥</kbd> <kbd>N</kbd> | Open or close from anywhere (you can change it) |
 | <kbd>←</kbd> <kbd>→</kbd> or <kbd>1</kbd>–<kbd>9</kbd> | Switch tabs |
 | <kbd>esc</kbd> | Close |
+
+## Privacy
+
+No account, no analytics, no tracking. Files, clipboard, calendar and camera stay on your Mac, and rewriting uses Apple's on-device model. These are the only things sent out:
+
+| What for | Goes to | What is sent |
+|---|---|---|
+| Lyrics | lrclib.net | Title, artist, album and length of the song |
+| Missing covers | itunes.apple.com | Title and artist, only if the player has no cover |
+| Spotify covers | i.scdn.co | The cover address Spotify gives |
+| Weather | open-meteo.com | Your chosen city, or your position rounded to about 1 km |
+| Exchange rates | frankfurter.dev | A request for today's rates, once you type a currency |
+
+You can switch off lyrics and missing covers in Settings.
+
+<details>
+<summary><b>What macOS may ask you</b></summary>
+
+<br>
+
+Every one is optional. Say no and only that feature stays empty.
+
+| Permission | Why |
+|---|---|
+| Control Music and Spotify | To see what plays and press play for you |
+| Calendars | To show your events and add new ones |
+| Camera | For the mirror, only while it is open |
+| Location | Only when you press *Use where I am now* in weather |
+| Notifications | For timers and reminders |
+| Desktop and Downloads | To notice new screenshots and finished downloads |
+
+macOS may ask again after an update, because the app is built on your Mac rather than signed with an Apple developer certificate.
+
+</details>
