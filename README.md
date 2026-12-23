@@ -72,3 +72,9 @@ How hard your Mac is working: every core, memory, graphics, battery, storage, ne
 Drag a dial to set a focus session, wind up a countdown, or start the stopwatch. The time left stays beside the notch.
 
 <img src="docs/pomodoro.webp" width="100%" alt="Timers tab with focus, countdown and stopwatch dials">
+
+### Calendar
+
+Your day on a departures board. **Join** a Meet, Zoom, Teams, Webex or FaceTime call in one click, or type "Dentist Friday 4pm" to add an event.
+
+<img src="docs/calendar.webp" width="100%" alt="Calendar tab with a flip date, month view and departures board">
