@@ -8,6 +8,18 @@ struct TrackInfo: Equatable {
     var duration: Double
     var player: String
     var artworkURL: String
+    /// Spotify link or Apple Music ID, to put the same record on again.
+    var ref = ""
+}
+
+/// One sleeve in the crate of recently played records. Stays on this Mac.
+struct Played: Codable, Identifiable, Equatable {
+    var title: String
+    var artist: String
+    var player: String
+    var ref: String
+    var cover: Data?
+    var id: String { "\(artist)|\(title)" }
 }
 
 struct LyricLine: Identifiable, Equatable {
@@ -23,11 +35,22 @@ final class MusicStore: ObservableObject {
     @Published var track: TrackInfo?
     @Published var isPlaying = false
     @Published var position: Double = 0
-    @Published var artwork: NSImage?
+    @Published var artwork: NSImage? { didSet { updatePalette() } }
+    /// The most vivid colours of the album art; they light up the island.
+    @Published var palette: [Color] = []
+    /// The cover, blurred beyond recognition: the light that fills the room in the Music tab.
+    @Published var haze: CGImage?
     @Published var lyrics: [LyricLine] = []
     @Published var lyricsSynced = false
     @Published var lyricsStatus = ""
     @Published var needsPermission = false
+    /// nil when the player has no such thing (Spotify has no way to like a song from outside).
+    @Published var liked: Bool?
+    @Published var shuffling = false
+    @Published var repeating = Repeat.off
+    @Published var crate: [Played] = Storage.load([Played].self, "crate.json") ?? []
+
+    enum Repeat: String { case off, all, one }
 
     private var stamp = Date()
     private let q = DispatchQueue(label: "notchpilot.music")
@@ -39,6 +62,14 @@ final class MusicStore: ObservableObject {
         poll()
     }
 
+    private func updatePalette() {
+        guard let img = artwork else { palette = []; return }
+        DispatchQueue.global(qos: .utility).async {
+            let colors = Palette.extract(img), haze = Haze.make(img)
+            DispatchQueue.main.async { if self.artwork === img { self.palette = colors; self.haze = haze; self.addToCrate(img) } }
+        }
+    }
+
     var livePosition: Double {
         isPlaying ? position + Date().timeIntervalSince(stamp) : position
     }
@@ -46,6 +77,15 @@ final class MusicStore: ObservableObject {
     private static let players: [(name: String, bundle: String)] = [
         ("Spotify", "com.spotify.client"), ("Music", "com.apple.Music"),
     ]
+
+    /// Players on this Mac, for the "nothing playing" buttons.
+    static let installed: [(name: String, bundle: String)] = players.reversed()
+        .filter { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0.bundle) != nil }
+
+    static func launch(_ bundle: String) {
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) else { return }
+        launchApp(url)
+    }
 
     private func runningPlayers() -> [String] {
         let ids = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
@@ -76,7 +116,8 @@ final class MusicStore: ObservableObject {
     private func apply(_ r: (TrackInfo, Bool, Double)?, denied: Bool) {
         needsPermission = denied
         guard let (t, playing, pos) = r else {
-            track = nil; isPlaying = false
+            if track != nil { track = nil; artwork = nil; haze = nil; lyrics = []; liked = nil }
+            isPlaying = false
             return
         }
         let changed = track?.title != t.title || track?.artist != t.artist
@@ -88,20 +129,26 @@ final class MusicStore: ObservableObject {
             artwork = nil
             loadArtwork(t)
             loadLyrics(t)
+            loadModes(t)
         }
     }
 
+    /// Compiled once per player and reused every second. Only touched on the music queue.
+    private static var queries: [String: NSAppleScript] = [:]
+
     private static func query(_ player: String) -> ((TrackInfo, Bool, Double)?, Int) {
         let art = player == "Spotify" ? "artwork url of t" : "\"\""
+        let ref = player == "Spotify" ? "id of t" : "persistent ID of t"
         let src = """
         tell application "\(player)"
             if player state is stopped then return "stopped"
             set t to current track
-            return (player state as string) & "|||" & (name of t) & "|||" & (artist of t) & "|||" & (album of t) & "|||" & ((duration of t) as string) & "|||" & ((player position) as string) & "|||" & \(art)
+            return (player state as string) & "|||" & (name of t) & "|||" & (artist of t) & "|||" & (album of t) & "|||" & ((duration of t) as string) & "|||" & ((player position) as string) & "|||" & \(art) & "|||" & \(ref)
         end tell
         """
+        if queries[player] == nil, let script = NSAppleScript(source: src), script.compileAndReturnError(nil) { queries[player] = script }
         var err: NSDictionary?
-        guard let out = NSAppleScript(source: src)?.executeAndReturnError(&err).stringValue else {
+        guard let out = (queries[player] ?? NSAppleScript(source: src))?.executeAndReturnError(&err).stringValue else {
             return (nil, (err?[NSAppleScript.errorNumber] as? Int) ?? 0)
         }
         let parts = out.components(separatedBy: "|||")
@@ -110,31 +157,70 @@ final class MusicStore: ObservableObject {
         var duration = num(parts[4])
         if player == "Spotify" { duration /= 1000 }
         let info = TrackInfo(title: parts[1], artist: parts[2], album: parts[3], duration: duration,
-                             player: player, artworkURL: parts[6])
+                             player: player, artworkURL: parts[6], ref: parts.count > 7 ? parts[7] : "")
         return ((info, parts[0] == "playing", num(parts[5])), 0)
     }
 
-    private func loadArtwork(_ t: TrackInfo) {
-        if t.player == "Spotify", let url = URL(string: t.artworkURL) {
-            URLSession.shared.dataTask(with: url) { data, _, _ in
-                guard let data, let img = NSImage(data: data) else { return }
-                DispatchQueue.main.async { if self.track == t { self.artwork = img } }
-            }.resume()
-        } else if t.player == "Music" {
-            q.async {
-                var err: NSDictionary?
-                let d = NSAppleScript(source: "tell application \"Music\" to get raw data of artwork 1 of current track")?
-                    .executeAndReturnError(&err).data
-                guard let d, let img = NSImage(data: d) else { return }
-                DispatchQueue.main.async { if self.track == t { self.artwork = img } }
+    private func loadArtwork(_ t: TrackInfo, attempt: Int = 0) {
+        if t.player == "Spotify" {
+            if let url = URL(string: t.artworkURL) { download(url, for: t) }
+            return
+        }
+        q.async {
+            var err: NSDictionary?
+            let d = NSAppleScript(source: "tell application \"Music\" to get raw data of artwork 1 of current track")?
+                .executeAndReturnError(&err).data
+            let img = d.flatMap { NSImage(data: $0) }
+            DispatchQueue.main.async {
+                guard self.track == t, self.artwork == nil else { return }
+                if let img { self.artwork = img }
+                // Streamed songs often get their cover a moment after they start; some never hand it over.
+                else if attempt < 2 { DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { self.loadArtwork(t, attempt: attempt + 1) } }
+                else { self.findArtwork(t) }
             }
         }
     }
 
+    private func download(_ url: URL, for t: TrackInfo) {
+        URLSession.shared.dataTask(with: url) { data, _, _ in
+            guard let data, let img = NSImage(data: data) else { return }
+            DispatchQueue.main.async { if self.track == t { self.artwork = img } }
+        }.resume()
+    }
+
+    /// Apple's public song search has the cover of nearly everything in Apple Music.
+    private func findArtwork(_ t: TrackInfo) {
+        var c = URLComponents(string: "https://itunes.apple.com/search")!
+        c.queryItems = [URLQueryItem(name: "term", value: "\(t.title) \(t.artist)"), URLQueryItem(name: "entity", value: "song"),
+                        URLQueryItem(name: "limit", value: "5"), URLQueryItem(name: "country", value: Locale.current.region?.identifier ?? "US")]
+        guard AppSettings.shared.findCovers, let url = c.url else { return }
+        URLSession.shared.dataTask(with: url) { data, _, _ in
+            let obj = data.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
+            let hits = obj?["results"] as? [[String: Any]] ?? []
+            // Only a hit with the same title counts: a wrong cover is worse than none.
+            let title = t.title.lowercased()
+            let hit = hits.first { h in
+                let name = (h["trackName"] as? String ?? "").lowercased()
+                return !name.isEmpty && (name.hasPrefix(title) || title.hasPrefix(name))
+            }
+            guard let small = hit?["artworkUrl100"] as? String, let big = URL(string: small.replacingOccurrences(of: "100x100", with: "600x600")) else { return }
+            self.download(big, for: t)
+        }.resume()
+    }
+
+    #if DEBUG
+    func showSample(_ t: TrackInfo, art: NSImage, at seconds: Double, lyrics lines: [(Double, String)]) {
+        track = t; artwork = art; isPlaying = true
+        position = seconds; stamp = Date()
+        lyrics = lines.map { LyricLine(time: $0.0, text: $0.1) }
+        lyricsSynced = true
+    }
+    #endif
+
     // MARK: controls
 
     func send(_ command: String) {
-        guard let player = track?.player else { return }
+        guard let player = track?.player, !Demo.on else { return }
         q.async {
             var err: NSDictionary?
             NSAppleScript(source: "tell application \"\(player)\" to \(command)")?.executeAndReturnError(&err)
@@ -142,7 +228,85 @@ final class MusicStore: ObservableObject {
         }
     }
 
-    func playPause() { isPlaying.toggle(); send("playpause") }
+    /// Runs a script on the music queue and hands back its text.
+    private func ask(_ src: String, _ done: @escaping (String?) -> Void) {
+        q.async {
+            let out = NSAppleScript(source: src)?.executeAndReturnError(nil).stringValue
+            DispatchQueue.main.async { done(out) }
+        }
+    }
+
+    /// Shuffle, repeat and the heart change rarely, so they are only read when the song does.
+    private func loadModes(_ t: TrackInfo) {
+        let spotify = t.player == "Spotify"
+        liked = nil
+        ask("tell application \"\(t.player)\" to return ((\(spotify ? "shuffling" : "shuffle enabled")) as string) & \"|\" & ((\(spotify ? "repeating" : "song repeat")) as string)") { out in
+            guard let p = out?.split(separator: "|"), p.count == 2 else { return }
+            self.shuffling = p[0] == "true"
+            self.repeating = spotify ? (p[1] == "true" ? .all : .off) : (Repeat(rawValue: String(p[1])) ?? .off)
+        }
+        guard !spotify else { return }
+        ask("tell application \"Music\" to return (favorited of current track) as string") { out in
+            if self.track == t, let out { self.liked = out == "true" }
+        }
+    }
+
+    func toggleShuffle() {
+        shuffling.toggle()
+        send("set \(track?.player == "Spotify" ? "shuffling" : "shuffle enabled") to \(shuffling)")
+    }
+
+    func cycleRepeat() {
+        let spotify = track?.player == "Spotify"
+        repeating = repeating == .off ? .all : (repeating == .all && !spotify ? .one : .off)
+        send(spotify ? "set repeating to \(repeating != .off)" : "set song repeat to \(repeating.rawValue)")
+    }
+
+    func toggleLike() {
+        guard let l = liked else { return }
+        liked = !l
+        send("set favorited of current track to \(!l)")
+    }
+
+    // MARK: crate
+
+    private func addToCrate(_ img: NSImage) {
+        guard let t = track else { return }
+        let small = NSImage(size: NSSize(width: 150, height: 150), flipped: false) { r in img.draw(in: r); return true }
+        let jpg = small.tiffRepresentation.flatMap { NSBitmapImageRep(data: $0) }?.representation(using: .jpeg, properties: [.compressionFactor: 0.8])
+        let p = Played(title: t.title, artist: t.artist, player: t.player, ref: t.ref, cover: jpg)
+        crate.removeAll { $0.id == p.id }
+        crate.insert(p, at: 0)
+        if crate.count > 14 { crate.removeLast() }
+        Storage.save(crate, "crate.json")
+    }
+
+    /// Puts a record from the crate back on. Songs that are not in the library open as a search instead.
+    func play(_ p: Played) {
+        guard !Demo.on else { return }
+        func quoted(_ s: String) -> String { s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") }
+        let src = p.player == "Spotify" ? "tell application \"Spotify\" to play track \"\(quoted(p.ref))\""
+            : "tell application \"Music\" to play (first track of library playlist 1 whose name is \"\(quoted(p.title))\" and artist is \"\(quoted(p.artist))\")"
+        q.async {
+            var err: NSDictionary?
+            NSAppleScript(source: src)?.executeAndReturnError(&err)
+            DispatchQueue.main.async {
+                if err != nil, p.player != "Spotify" {
+                    var c = URLComponents(string: "music://music.apple.com/search")!
+                    c.queryItems = [URLQueryItem(name: "term", value: "\(p.title) \(p.artist)")]
+                    if let u = c.url { openOutside(u) }
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { self.poll() }
+            }
+        }
+    }
+
+    func playPause() {
+        // Hold the time where it is, instead of jumping back to the last position the player reported.
+        position = livePosition; stamp = Date()
+        isPlaying.toggle()
+        send("playpause")
+    }
     func next() { send("next track") }
     func previous() { send("previous track") }
 
@@ -155,7 +319,7 @@ final class MusicStore: ObservableObject {
         guard let player = track?.player,
               let bundle = Self.players.first(where: { $0.name == player })?.bundle,
               let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) else { return }
-        NSWorkspace.shared.openApplication(at: url, configuration: .init())
+        launchApp(url)
     }
 
     // MARK: lyrics
@@ -238,89 +402,4 @@ func timeString(_ s: Double) -> String {
     guard s.isFinite, s >= 0 else { return "0:00" }
     let i = Int(s)
     return String(format: "%d:%02d", i / 60, i % 60)
-}
-
-struct MusicView: View {
-    @ObservedObject var m = MusicStore.shared
-    @ObservedObject var s = AppSettings.shared
-
-    var body: some View {
-        if let t = m.track {
-            HStack(spacing: 14) {
-                ArtworkView(image: m.artwork, size: 118, radius: 16)
-                    .shadow(color: .black.opacity(0.4), radius: 8, y: 4)
-                    .onTapGesture { m.openPlayer() }
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(t.title).font(.system(size: 15, weight: .bold)).lineLimit(1)
-                    Text(t.artist).font(.system(size: 12)).foregroundStyle(.white.opacity(0.65)).lineLimit(1)
-                    TimelineView(.periodic(from: .now, by: 0.5)) { _ in
-                        let p = min(m.livePosition, t.duration)
-                        VStack(spacing: 2) {
-                            Slider(value: Binding(get: { p }, set: { m.seek(to: $0) }),
-                                   in: 0...max(t.duration, 1))
-                                .controlSize(.mini)
-                            HStack {
-                                Text(timeString(p)); Spacer(); Text("-" + timeString(t.duration - p))
-                            }
-                            .font(.system(size: 9, weight: .medium)).monospacedDigit()
-                            .foregroundStyle(.white.opacity(0.55))
-                        }
-                    }
-                    HStack(spacing: 22) {
-                        IconButton(icon: "backward.fill", size: 15) { m.previous() }
-                        IconButton(icon: m.isPlaying ? "pause.fill" : "play.fill", size: 20) { m.playPause() }
-                        IconButton(icon: "forward.fill", size: 15) { m.next() }
-                    }
-                    .frame(maxWidth: .infinity)
-                }
-                .frame(width: 210)
-                if s.showLyrics { LyricsPane().frame(maxWidth: .infinity) }
-            }
-        } else if m.needsPermission {
-            EmptyHint(icon: "lock", text: "Allow NotchPilot to control Music/Spotify in\nSystem Settings → Privacy & Security → Automation")
-        } else {
-            EmptyHint(icon: "music.note", text: "Play something in Apple Music or Spotify")
-        }
-    }
-}
-
-struct LyricsPane: View {
-    @ObservedObject var m = MusicStore.shared
-    @ObservedObject var s = AppSettings.shared
-
-    var body: some View {
-        Card {
-            if m.lyrics.isEmpty {
-                Text(m.lyricsStatus.isEmpty ? "Lyrics" : m.lyricsStatus)
-                    .font(.system(size: 12)).foregroundStyle(.white.opacity(0.5))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if !m.lyricsSynced {
-                ScrollView {
-                    Text(m.lyrics.map(\.text).joined(separator: "\n"))
-                        .font(.system(size: 12)).foregroundStyle(.white.opacity(0.8))
-                }
-            } else {
-                TimelineView(.periodic(from: .now, by: 0.25)) { _ in
-                    let idx = m.currentLyricIndex(at: m.livePosition)
-                    ScrollViewReader { proxy in
-                        ScrollView(showsIndicators: false) {
-                            VStack(alignment: .leading, spacing: 6) {
-                                ForEach(Array(m.lyrics.enumerated()), id: \.element.id) { i, line in
-                                    Text(line.text)
-                                        .font(.system(size: i == idx ? 15 : 12, weight: i == idx ? .bold : .medium))
-                                        .foregroundStyle(i == idx ? s.accent : .white.opacity(i < (idx ?? 0) ? 0.35 : 0.6))
-                                        .id(i)
-                                        .onTapGesture { m.seek(to: line.time) }
-                                }
-                            }
-                            .padding(.vertical, 40)
-                        }
-                        .onChange(of: idx) { _, new in
-                            withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(new ?? 0, anchor: .center) }
-                        }
-                    }
-                }
-            }
-        }
-    }
 }
