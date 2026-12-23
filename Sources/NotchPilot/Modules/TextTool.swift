@@ -9,8 +9,8 @@ import FoundationModels
 final class TextToolStore: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     static let shared = TextToolStore()
 
-    @Published var text: String = UserDefaults.standard.string(forKey: "textToolText") ?? "" {
-        didSet { UserDefaults.standard.set(text, forKey: "textToolText") }
+    @Published var text: String = prefs.string(forKey: "textToolText") ?? "" {
+        didSet { prefs.set(text, forKey: "textToolText") }
     }
     @Published var speaking = false
     @Published var paused = false
@@ -56,12 +56,12 @@ final class TextToolStore: NSObject, ObservableObject, AVSpeechSynthesizerDelega
     var canUndo: Bool { !history.isEmpty }
 
     func paste() {
-        if let s = NSPasteboard.general.string(forType: .string) { set(s, note: "Pasted \(s.count) characters") }
+        if let s = board.string(forType: .string) { set(s, note: "Pasted \(s.count) characters") }
     }
 
     func copy() {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+        board.clearContents()
+        board.setString(text, forType: .string)
         message = "Copied"
         onMain { NotchController.shared.showFlash(Flash(icon: "doc.on.doc.fill", text: "Copied", color: .green), seconds: 1.4) }
     }
@@ -97,7 +97,7 @@ final class TextToolStore: NSObject, ObservableObject, AVSpeechSynthesizerDelega
     }
 
     func speakClipboard() {
-        guard let s = NSPasteboard.general.string(forType: .string) else { return }
+        guard let s = board.string(forType: .string) else { return }
         speak(s)
     }
 
@@ -187,6 +187,21 @@ final class TextToolStore: NSObject, ObservableObject, AVSpeechSynthesizerDelega
         case formal = "Make professional", friendly = "Make friendly", bullets = "Turn into bullet points"
         case english = "Translate to English", explain = "Explain simply", reply = "Draft a reply"
         var id: String { rawValue }
+        /// Short names for the buttons.
+        var short: String {
+            switch self {
+            case .summarize: return "Summarise"
+            case .fix: return "Fix grammar"
+            case .shorter: return "Shorter"
+            case .longer: return "Longer"
+            case .formal: return "Professional"
+            case .friendly: return "Friendly"
+            case .bullets: return "Bullets"
+            case .english: return "To English"
+            case .explain: return "Explain"
+            case .reply: return "Reply"
+            }
+        }
         var prompt: String {
             switch self {
             case .summarize: return "Summarize the text in a few sentences."
@@ -240,98 +255,5 @@ final class TextToolStore: NSObject, ObservableObject, AVSpeechSynthesizerDelega
         }
         #endif
         message = "On-device AI needs macOS 26 with Apple Intelligence"
-    }
-}
-
-struct TextToolView: View {
-    @ObservedObject var t = TextToolStore.shared
-    @ObservedObject var s = AppSettings.shared
-
-    var body: some View {
-        HStack(spacing: 14) {
-            VStack(spacing: 6) {
-                ZStack(alignment: .topLeading) {
-                    TextEditor(text: $t.text)
-                        .font(.system(size: 13))
-                        .scrollContentBackground(.hidden)
-                        .padding(8)
-                    if t.text.isEmpty {
-                        Text("Paste or type text here…").font(.system(size: 13)).foregroundStyle(.white.opacity(0.35))
-                            .padding(.horizontal, 13).padding(.vertical, 8).allowsHitTesting(false)
-                    }
-                }
-                .background(Color.black.opacity(0.3), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white.opacity(0.08)))
-                HStack(spacing: 12) {
-                    Label("\(t.words) words", systemImage: "textformat")
-                    Text("\(t.characters) chars")
-                    Text("\(t.lines) lines")
-                    Text(t.readingTime)
-                    Spacer()
-                    if t.aiBusy { ProgressView().controlSize(.mini) }
-                    Text(t.message).lineLimit(1).foregroundStyle(s.accent)
-                }
-                .font(.system(size: 10.5, weight: .medium)).foregroundStyle(.white.opacity(0.5))
-            }
-
-            VStack(alignment: .leading, spacing: 9) {
-                // Read aloud: button, or pause/stop + progress while speaking
-                HStack(spacing: 8) {
-                    if t.speaking {
-                        RoundButton(icon: t.paused ? "play.fill" : "pause.fill", size: 30, tint: s.accent.opacity(0.25), fg: s.accent) { t.togglePause() }
-                        RoundButton(icon: "stop.fill", size: 30) { t.stop() }
-                        VStack(alignment: .leading, spacing: 2) {
-                            ProgressView(value: t.progress).tint(s.accent)
-                            Text(t.currentWord).font(.system(size: 10, weight: .semibold)).foregroundStyle(.white.opacity(0.6)).lineLimit(1)
-                        }
-                    } else {
-                        PillButton(title: "Read Aloud", icon: "speaker.wave.2.fill", color: s.accent) { t.speak() }
-                        Spacer(minLength: 0)
-                    }
-                }
-                .frame(height: 30)
-                HStack(spacing: 6) {
-                    Image(systemName: "tortoise.fill").font(.system(size: 9))
-                    Slider(value: $s.speechRate, in: 0.25...0.75).controlSize(.mini)
-                    Image(systemName: "hare.fill").font(.system(size: 9))
-                }
-                .foregroundStyle(.white.opacity(0.5))
-                Menu {
-                    Button("System default") { s.speechVoice = "" }
-                    Divider()
-                    ForEach(TextToolStore.voices.prefix(60), id: \.identifier) { v in
-                        Button("\(v.name) · \(v.language)\(v.quality == .premium ? " ★★" : v.quality == .enhanced ? " ★" : "")") {
-                            s.speechVoice = v.identifier
-                        }
-                    }
-                } label: {
-                    Label(AVSpeechSynthesisVoice(identifier: s.speechVoice)?.name ?? "Default voice", systemImage: "person.wave.2.fill")
-                        .font(.system(size: 11.5, weight: .semibold))
-                }
-                .menuStyle(.borderlessButton).fixedSize()
-
-                Spacer(minLength: 0)
-                HStack(spacing: 6) {
-                    Menu {
-                        ForEach(TextToolStore.AIAction.allCases) { a in Button(a.rawValue) { t.runAI(a) } }
-                    } label: { Label("AI", systemImage: "apple.intelligence") }
-                        .menuStyle(.borderlessButton).fixedSize()
-                        .help(t.aiAvailable ? "Rewrite on-device with Apple Intelligence" : "Needs Apple Intelligence")
-                    Menu {
-                        ForEach(TextToolStore.Transform.allCases) { tr in Button(tr.rawValue) { t.apply(tr) } }
-                    } label: { Label("Transform", systemImage: "textformat.alt") }
-                        .menuStyle(.borderlessButton).fixedSize()
-                }
-                .font(.system(size: 11.5, weight: .semibold))
-                HStack(spacing: 2) {
-                    IconButton(icon: "doc.on.clipboard", help: "Paste") { t.paste() }
-                    IconButton(icon: "doc.on.doc", help: "Copy") { t.copy() }
-                    IconButton(icon: "arrow.uturn.backward", help: "Undo") { t.undo() }.disabled(!t.canUndo)
-                    IconButton(icon: "tray.and.arrow.down", help: "Save to Tray as .txt") { t.saveToTray() }
-                    IconButton(icon: "trash", help: "Clear") { t.set("", note: "Cleared") }
-                }
-            }
-            .frame(width: 230)
-        }
     }
 }
