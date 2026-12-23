@@ -66,3 +66,9 @@ A turntable that spins with your song, in the colours of its cover. Lyrics follo
 How hard your Mac is working: every core, memory, graphics, battery, storage, network and the apps using the most.
 
 <img src="docs/stats.webp" width="100%" alt="System tab with live processor, memory, graphics, battery, storage and network readings">
+
+### Timers
+
+Drag a dial to set a focus session, wind up a countdown, or start the stopwatch. The time left stays beside the notch.
+
+<img src="docs/pomodoro.webp" width="100%" alt="Timers tab with focus, countdown and stopwatch dials">
