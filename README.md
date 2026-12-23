@@ -183,3 +183,57 @@ Every one is optional. Say no and only that feature stays empty.
 macOS may ask again after an update, because the app is built on your Mac rather than signed with an Apple developer certificate.
 
 </details>
+
+## For developers
+
+NotchPilot is plain Swift, SwiftUI and AppKit, with no packages and no Xcode project.
+
+```bash
+./build.sh          # release build in build/NotchPilot.app
+./build.sh debug    # adds demo data and screenshot tools
+```
+
+<details>
+<summary><b>Control it from scripts, Shortcuts or Raycast</b></summary>
+
+<br>
+
+NotchPilot listens on your own Mac only, at `127.0.0.1:47823`.
+
+| Address | What it does |
+|---|---|
+| `/open` or `/open/<tab>` | Opens the island and keeps it open |
+| `/close` | Closes it |
+| `/settings/<page>` | Opens a Settings page |
+| `/health` | Says whether NotchPilot is running |
+
+```bash
+curl -s http://127.0.0.1:47823/open/music
+```
+
+Tabs: `home` `music` `calendar` `weather` `tray` `converter` `text` `clipboard` `pomodoro` `todos` `camera` `agents` `stats` `tools`
+
+</details>
+
+<details>
+<summary><b>Where things are</b></summary>
+
+<br>
+
+| Path | |
+|---|---|
+| `Sources/NotchPilot/NotchController.swift` | The window, hovering, dragging and live activities |
+| `Sources/NotchPilot/NotchViews.swift` | The shape, the glass and the open and closed island |
+| `Sources/NotchPilot/Modules/` | The tabs and what they run on |
+| `Sources/NotchPilot/Effects.swift` | Animations that run on the graphics chip |
+| `Sources/NotchPilot/SettingsView.swift` | The settings window |
+| `Tools/make-icon.swift` | Draws the app icon |
+
+</details>
+
+---
+
+<div align="center">
+<sub>Pictures use made-up demo data. The song, cover and lyrics were invented for NotchPilot.<br>
+Not affiliated with Apple, Spotify, Anthropic or OpenAI.</sub>
+</div>
