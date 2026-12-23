@@ -126,3 +126,13 @@ Dragged text gets its own choices: read it aloud, rewrite it, or turn it into a 
 | Sound | M4A |
 
 </details>
+
+## Approve Claude Code from the notch
+
+When Claude Code wants to run something, the notch turns amber and shows you the exact command. Allow it, deny it, or answer in the terminal as usual.
+
+<img src="docs/request.webp" width="100%" alt="A Claude Code permission request with large Allow and Deny buttons">
+
+Turn it on in **Settings → AI agents → Connect Claude Code**. This adds small scripts to `~/.notchpilot/` and hooks to `~/.claude/settings.json`, after saving a backup of that file. If NotchPilot isn't running, Claude Code asks in the terminal as before.
+
+For Codex, add the line that Settings shows you to `~/.codex/config.toml`, and its finished turns appear too.
