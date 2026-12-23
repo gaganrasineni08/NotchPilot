@@ -35,6 +35,7 @@ final class PomodoroStore: ObservableObject {
     func toggle() { running ? pause() : start() }
 
     func start() {
+        Notifier.requestAuth()
         running = true
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
@@ -95,6 +96,11 @@ struct Todo: Identifiable, Codable, Equatable {
     var text: String
     var done = false
     var created = Date()
+    // Optional, so lists saved by earlier versions still load.
+    var due: Date?
+    var reminded: Bool?
+
+    var overdue: Bool { !done && (due.map { $0 < Date() } ?? false) }
 }
 
 final class TodoStore: ObservableObject {
@@ -102,11 +108,38 @@ final class TodoStore: ObservableObject {
     @Published var items: [Todo] = Storage.load([Todo].self, "todos.json") ?? [] {
         didSet { Storage.save(items, "todos.json") }
     }
+    private var timer: Timer?
 
-    func add(_ text: String) {
+    init() {
+        let t = Timer(timeInterval: 5, repeats: true) { [weak self] _ in self?.remind() }
+        t.tolerance = 2
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
+    /// "Call Mom at 5pm" becomes "Call Mom" with a reminder at five.
+    func add(_ text: String, findDate: Bool = true) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
-        items.insert(Todo(text: t), at: 0)
+        let hit = findDate ? QuickDate.parse(t) : nil
+        if hit != nil { Notifier.requestAuth() }
+        items.insert(Todo(text: hit.map { $0.title.isEmpty ? t : $0.title } ?? t, due: hit?.date), at: 0)
+    }
+
+    private func remind() {
+        let now = Date()
+        for i in items.indices {
+            guard let due = items[i].due, due <= now, !items[i].done, items[i].reminded != true else { continue }
+            items[i].reminded = true
+            // The Mac was off or asleep for hours: the list shows it in red, no need to shout about it.
+            guard now.timeIntervalSince(due) < 3 * 3600 else { continue }
+            let text = items[i].text
+            NSSound(named: "Glass")?.play()
+            Notifier.post(title: "Reminder", body: text)
+            onMain {
+                NotchController.shared.showFlash(Flash(icon: "bell.fill", text: text, color: .yellow, wide: true, detail: "Now"), seconds: 8)
+            }
+        }
     }
 
     func toggle(_ t: Todo) {
@@ -119,80 +152,26 @@ final class TodoStore: ObservableObject {
     func clearDone() { items.removeAll { $0.done } }
 }
 
-struct TodosView: View {
-    @ObservedObject var store = TodoStore.shared
-    @Local private var draft = ""
-    @FocusState private var focused: Bool
-
-    var body: some View {
-        VStack(spacing: 8) {
-            HStack {
-                Image(systemName: "plus.circle.fill").foregroundStyle(.white.opacity(0.6))
-                TextField("Add a to-do and press Return", text: $draft)
-                    .textFieldStyle(.plain)
-                    .focused($focused)
-                    .onSubmit { store.add(draft); draft = "" }
-                if store.items.contains(where: \.done) {
-                    Button("Clear done") { store.clearDone() }.buttonStyle(.plain)
-                        .font(.system(size: 11)).foregroundStyle(.white.opacity(0.6))
-                }
-            }
-            .padding(8)
-            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
-
-            if store.items.isEmpty {
-                EmptyHint(icon: "checklist", text: "Nothing to do. Enjoy it.")
-            } else {
-                ScrollView {
-                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
-                        ForEach(store.items) { t in TodoRow(todo: t) }
-                    }
-                }
-            }
-        }
-    }
-}
-
-struct TodoRow: View {
-    var todo: Todo
-    @ObservedObject var store = TodoStore.shared
-    @Local private var hover = false
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Button { withAnimation { store.toggle(todo) } } label: {
-                Image(systemName: todo.done ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(todo.done ? Color.green : .white.opacity(0.6))
-            }
-            .buttonStyle(.plain)
-            Text(todo.text).strikethrough(todo.done).foregroundStyle(.white.opacity(todo.done ? 0.4 : 0.95))
-                .lineLimit(1).font(.system(size: 12))
-            Spacer()
-            if hover {
-                IconButton(icon: "xmark", size: 9) { withAnimation { store.remove(todo) } }
-            }
-        }
-        .padding(.horizontal, 8).padding(.vertical, 5)
-        .background(Color.white.opacity(hover ? 0.1 : 0.05), in: RoundedRectangle(cornerRadius: 8))
-        .onHover { hover = $0 }
-    }
-}
-
 // MARK: - Notifications
 
 enum Notifier {
     static var available: Bool { Bundle.main.bundleIdentifier != nil }
 
+    /// Called when a timer or a reminder is set, so the question is settled before the first one is due.
     static func requestAuth() {
-        guard available else { return }
+        guard available, !Demo.on else { return }
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
 
     static func post(title: String, body: String) {
-        guard available else { return }
+        guard available, !Demo.on else { return }
         let c = UNMutableNotificationContent()
         c.title = title
         c.body = body
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: c, trigger: nil))
+        let center = UNUserNotificationCenter.current()
+        // Asks the first time only; afterwards macOS answers at once with what was chosen.
+        center.requestAuthorization(options: [.alert, .sound]) { ok, _ in
+            if ok { center.add(UNNotificationRequest(identifier: UUID().uuidString, content: c, trigger: nil)) }
+        }
     }
 }
