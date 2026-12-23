@@ -20,9 +20,27 @@ func loadFileURLs(_ providers: [NSItemProvider], _ done: @escaping ([URL]) -> Vo
 }
 
 func airDrop(_ urls: [URL]) {
+    if Demo.on { Demo.note("AirDrop \(urls.count) files"); return }
     guard !urls.isEmpty, let service = NSSharingService(named: .sendViaAirDrop) else { return }
     NSApp.activate(ignoringOtherApps: true)
     service.perform(withItems: urls)
+}
+
+/// Lets people pick files the ordinary way when dragging is awkward.
+@MainActor func chooseFiles(_ prompt: String, many: Bool = true) -> [URL] {
+    let p = NSOpenPanel()
+    p.canChooseDirectories = many
+    p.allowsMultipleSelection = many
+    p.prompt = prompt
+    p.level = .modalPanel
+    NSApp.activate(ignoringOtherApps: true)
+    return p.runModal() == .OK ? p.urls : []
+}
+
+func fileSize(_ url: URL) -> String {
+    let v = try? url.resourceValues(forKeys: [.fileSizeKey, .isDirectoryKey])
+    if v?.isDirectory == true { return "Folder" }
+    return v?.fileSize.map { ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file) } ?? ""
 }
 
 // MARK: - Tray
@@ -51,231 +69,152 @@ final class TrayStore: ObservableObject {
     func clear() { items.removeAll() }
 }
 
-struct TrayView: View {
-    @ObservedObject var tray = TrayStore.shared
-    @ObservedObject var s = AppSettings.shared
-    @Local private var targeted = false
-    @Local private var airTargeted = false
-
-    var body: some View {
-        HStack(spacing: 10) {
-            // Tray
-            ZStack {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(targeted ? s.accent : .white.opacity(0.15),
-                                  style: StrokeStyle(lineWidth: 1.5, dash: tray.items.isEmpty ? [6] : []))
-                    .background(Color.white.opacity(targeted ? 0.12 : 0.05),
-                                in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                if tray.items.isEmpty {
-                    EmptyHint(icon: "tray.and.arrow.down", text: "Drop files here to keep them handy.\nDrag them out anywhere later.")
-                } else {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 10) {
-                            ForEach(tray.items) { TrayTile(item: $0) }
-                        }
-                        .padding(10)
-                    }
-                }
-            }
-            .onDrop(of: [.fileURL], isTargeted: $targeted) { providers in
-                loadFileURLs(providers) { tray.add($0) }
-                return true
-            }
-
-            VStack(spacing: 8) {
-                // AirDrop drop target
-                ZStack {
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(airTargeted ? Color.blue.opacity(0.35) : Color.white.opacity(0.07))
-                    VStack(spacing: 4) {
-                        Image(systemName: "dot.radiowaves.left.and.right").font(.system(size: 20))
-                            .foregroundStyle(.blue)
-                        Text("AirDrop").font(.system(size: 11, weight: .semibold))
-                    }
-                }
-                .onDrop(of: [.fileURL], isTargeted: $airTargeted) { providers in
-                    loadFileURLs(providers) { airDrop($0) }
-                    return true
-                }
-                .onTapGesture { airDrop(tray.items.map(\.url)) }
-                .help("Drop files to AirDrop them, or click to AirDrop the whole tray")
-
-                HStack(spacing: 6) {
-                    IconButton(icon: "square.and.arrow.up", help: "Share tray") {
-                        shareAll()
-                    }
-                    IconButton(icon: "trash", help: "Clear tray") { tray.clear() }
-                }
-            }
-            .frame(width: 96)
-        }
-    }
-
-    private func shareAll() {
-        guard let view = NotchController.shared.panel.contentView else { return }
-        let picker = NSSharingServicePicker(items: tray.items.map(\.url))
-        NSApp.activate(ignoringOtherApps: true)
-        picker.show(relativeTo: NSRect(x: view.bounds.midX, y: view.bounds.maxY - 120, width: 1, height: 1),
-                    of: view, preferredEdge: .minY)
-    }
-}
-
-struct TrayTile: View {
-    var item: TrayItem
-    @ObservedObject var tray = TrayStore.shared
-    @Local private var hover = false
-
-    var body: some View {
-        VStack(spacing: 4) {
-            Image(nsImage: NSWorkspace.shared.icon(forFile: item.path))
-                .resizable().frame(width: 52, height: 52)
-            Text(item.url.lastPathComponent).font(.system(size: 10)).lineLimit(2)
-                .multilineTextAlignment(.center).frame(width: 78)
-        }
-        .padding(6)
-        .background(Color.white.opacity(hover ? 0.12 : 0), in: RoundedRectangle(cornerRadius: 10))
-        .overlay(alignment: .topTrailing) {
-            if hover {
-                Button { tray.remove(item) } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(.white, .black.opacity(0.6))
-                }.buttonStyle(.plain)
-            }
-        }
-        .onHover { hover = $0 }
-        .onDrag { NSItemProvider(contentsOf: item.url) ?? NSItemProvider() }
-        .onTapGesture(count: 2) { NSWorkspace.shared.open(item.url) }
-        .contextMenu {
-            Button("Open") { NSWorkspace.shared.open(item.url) }
-            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([item.url]) }
-            Button("AirDrop") { airDrop([item.url]) }
-            Button("Convert…") {
-                ConverterStore.shared.load(item.url)
-                NotchController.shared.selected = .converter
-            }
-            Divider()
-            Button("Remove from Tray") { tray.remove(item) }
-        }
-    }
-}
-
 // MARK: - Clipboard history
 
-struct ClipEntry: Identifiable, Equatable, Codable {
-    var id = UUID()
-    var text: String
-    var date = Date()
-    var pinned = false
+enum ClipKind: String {
+    case text, link, email, colour, code, image
+
+    var name: String {
+        switch self {
+        case .text: return "Text"
+        case .link: return "Link"
+        case .email: return "Email"
+        case .colour: return "Colour"
+        case .code: return "Code"
+        case .image: return "Image"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .text: return "text.alignleft"
+        case .link: return "link"
+        case .email: return "envelope.fill"
+        case .colour: return "paintpalette.fill"
+        case .code: return "chevron.left.forwardslash.chevron.right"
+        case .image: return "photo.fill"
+        }
+    }
+
+    var colors: [Color] {
+        switch self {
+        case .text: return Module.text.tint
+        case .link: return Module.weather.tint
+        case .email: return Module.calendar.tint
+        case .colour: return Module.agents.tint
+        case .code: return Module.stats.tint
+        case .image: return Module.converter.tint
+        }
+    }
+
+    static func of(_ s: String) -> ClipKind {
+        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        func matches(_ p: String) -> Bool { t.range(of: p, options: [.regularExpression, .caseInsensitive]) != nil }
+        if matches(#"^#([0-9a-f]{3}|[0-9a-f]{6})$"#) { return .colour }
+        if matches(#"^(https?://|www\.)\S+$"#) { return .link }
+        if matches(#"^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$"#) { return .email }
+        let marks = ["{\n", "};", "</", "=> ", "func ", "def ", "import ", "const ", "#include", "SELECT ", "$ "]
+        if marks.contains(where: t.contains), t.contains("\n") || t.contains(";") || t.contains("(") { return .code }
+        return .text
+    }
 }
 
+struct ClipEntry: Identifiable, Equatable {
+    let id = UUID()
+    var text: String
+    var kind: ClipKind
+    var date = Date()
+    var pinned = false
+    /// Copied pictures: a small preview, and the original to paste again.
+    var preview: NSImage? = nil
+    var data: Data? = nil
+    var type: NSPasteboard.PasteboardType? = nil
+
+    static func == (a: ClipEntry, b: ClipEntry) -> Bool { a.id == b.id && a.pinned == b.pinned }
+
+    var link: URL? {
+        guard kind == .link else { return nil }
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return URL(string: t.lowercased().hasPrefix("www.") ? "https://" + t : t)
+    }
+}
+
+/// Recent copies, kept in memory only: quitting the app forgets everything.
 final class ClipboardStore: ObservableObject {
     static let shared = ClipboardStore()
     @Published var entries: [ClipEntry] = []
     @Published var paused = false
-    private var lastChange = NSPasteboard.general.changeCount
+    private var lastChange = board.changeCount
     private var timer: Timer?
     private var ignoreNext = false
+    private static let maxImages = 12
+    private static let maxImageBytes = 25_000_000
 
     func start() {
         timer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: true) { [weak self] _ in self?.poll() }
+        timer?.tolerance = 0.2
     }
 
     private func poll() {
-        let pb = NSPasteboard.general
+        let pb = board
         guard pb.changeCount != lastChange else { return }
         lastChange = pb.changeCount
         if ignoreNext { ignoreNext = false; return }
         guard !paused, AppSettings.shared.isOn(.clipboard) else { return }
         // Respect password managers: skip concealed / transient clipboard contents.
-        let types = pb.types?.map(\.rawValue) ?? []
-        if types.contains("org.nspasteboard.ConcealedType") || types.contains("org.nspasteboard.TransientType") { return }
-        guard let s = pb.string(forType: .string), !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        entries.removeAll { $0.text == s && !$0.pinned }
-        entries.insert(ClipEntry(text: s), at: entries.firstIndex { !$0.pinned } ?? entries.count)
-        let limit = AppSettings.shared.clipboardLimit
-        while entries.filter({ !$0.pinned }).count > limit, let i = entries.lastIndex(where: { !$0.pinned }) {
-            entries.remove(at: i)
-        }
-    }
-
-    @MainActor func copy(_ e: ClipEntry) {
-        ignoreNext = true
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(e.text, forType: .string)
-        NotchController.shared.showFlash(Flash(icon: "doc.on.doc.fill", text: "Copied", color: .green), seconds: 1.5)
-    }
-
-    func togglePin(_ e: ClipEntry) {
-        guard let i = entries.firstIndex(where: { $0.id == e.id }) else { return }
-        entries[i].pinned.toggle()
-        entries.sort { $0.pinned && !$1.pinned }
-    }
-
-    func remove(_ e: ClipEntry) { entries.removeAll { $0.id == e.id } }
-    func clear() { entries.removeAll { !$0.pinned } }
-}
-
-struct ClipboardView: View {
-    @ObservedObject var store = ClipboardStore.shared
-    @Local private var query = ""
-
-    var filtered: [ClipEntry] {
-        query.isEmpty ? store.entries : store.entries.filter { $0.text.localizedCaseInsensitiveContains(query) }
-    }
-
-    var body: some View {
-        VStack(spacing: 8) {
-            HStack {
-                Image(systemName: "magnifyingglass").foregroundStyle(.white.opacity(0.5))
-                TextField("Search clipboard history", text: $query).textFieldStyle(.plain)
-                Toggle("Pause", isOn: $store.paused).toggleStyle(.switch).controlSize(.mini)
-                    .font(.system(size: 11))
-                IconButton(icon: "trash", help: "Clear (keeps pinned)") { store.clear() }
-            }
-            .padding(8)
-            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
-
-            if filtered.isEmpty {
-                EmptyHint(icon: "doc.on.clipboard", text: "Copied text shows up here.\nPassword-manager copies are skipped.")
-            } else {
-                ScrollView {
-                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
-                        ForEach(filtered) { e in ClipTile(entry: e) }
+        let types = pb.types ?? []
+        let names = types.map(\.rawValue)
+        if names.contains("org.nspasteboard.ConcealedType") || names.contains("org.nspasteboard.TransientType") { return }
+        if let s = pb.string(forType: .string), !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            // Files copied in Finder also carry their name as text; that is not worth keeping.
+            guard !types.contains(.fileURL) else { return }
+            entries.removeAll { $0.kind != .image && $0.text == s && !$0.pinned }
+            insert(ClipEntry(text: s, kind: ClipKind.of(s)))
+        } else if !types.contains(.fileURL), let t = [NSPasteboard.PasteboardType.png, .tiff].first(where: types.contains),
+                  let d = pb.data(forType: t), d.count < Self.maxImageBytes {
+            DispatchQueue.global(qos: .utility).async {
+                guard let small = Self.shrink(d) else { return }
+                DispatchQueue.main.async {
+                    self.insert(ClipEntry(text: "", kind: .image, preview: small, data: d, type: t))
+                    var seen = 0
+                    self.entries.removeAll { e in
+                        guard e.kind == .image, !e.pinned else { return false }
+                        seen += 1
+                        return seen > Self.maxImages
                     }
                 }
             }
         }
     }
-}
 
-struct ClipTile: View {
-    var entry: ClipEntry
-    @ObservedObject var store = ClipboardStore.shared
-    @Local private var hover = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(entry.text.trimmingCharacters(in: .whitespacesAndNewlines))
-                .font(.system(size: 11)).lineLimit(3)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            HStack {
-                Text(entry.date, style: .relative).font(.system(size: 9)).foregroundStyle(.white.opacity(0.4))
-                Spacer()
-                if entry.pinned || hover {
-                    Button { store.togglePin(entry) } label: {
-                        Image(systemName: entry.pinned ? "pin.fill" : "pin").font(.system(size: 9))
-                    }.buttonStyle(.plain)
-                }
-            }
-        }
-        .padding(7)
-        .frame(height: 62, alignment: .top)
-        .background(Color.white.opacity(hover ? 0.13 : 0.06), in: RoundedRectangle(cornerRadius: 9))
-        .onHover { hover = $0 }
-        .onTapGesture { store.copy(entry) }
-        .contextMenu {
-            Button("Copy") { store.copy(entry) }
-            Button(entry.pinned ? "Unpin" : "Pin") { store.togglePin(entry) }
-            Button("Delete") { store.remove(entry) }
-        }
+    private func insert(_ e: ClipEntry) {
+        entries.insert(e, at: entries.firstIndex { !$0.pinned } ?? entries.count)
+        let limit = AppSettings.shared.clipboardLimit
+        while entries.filter({ !$0.pinned }).count > limit, let i = entries.lastIndex(where: { !$0.pinned }) { entries.remove(at: i) }
     }
+
+    private static func shrink(_ d: Data) -> NSImage? {
+        guard let src = CGImageSourceCreateWithData(d as CFData, nil),
+              let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                                                    kCGImageSourceThumbnailMaxPixelSize: 480] as CFDictionary) else { return nil }
+        return NSImage(cgImage: cg, size: NSSize(width: cg.width / 2, height: cg.height / 2))
+    }
+
+    @MainActor func copy(_ e: ClipEntry) {
+        ignoreNext = true
+        board.clearContents()
+        if let d = e.data, let t = e.type { board.setData(d, forType: t) }
+        else { board.setString(e.text, forType: .string) }
+        NotchController.shared.showFlash(Flash(icon: "doc.on.doc.fill", text: "Copied", color: .green), seconds: 1.5)
+    }
+
+    func togglePin(_ e: ClipEntry) {
+        guard let i = entries.firstIndex(where: { $0.id == e.id }) else { return }
+        var x = entries.remove(at: i)
+        x.pinned.toggle()
+        entries.insert(x, at: x.pinned ? 0 : (entries.firstIndex { !$0.pinned } ?? entries.count))
+    }
+
+    func remove(_ e: ClipEntry) { entries.removeAll { $0.id == e.id } }
+    func clear() { entries.removeAll { !$0.pinned } }
 }
