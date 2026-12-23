@@ -21,3 +21,26 @@ all in one sheet of Liquid Glass that opens when you point at the notch.
 </div>
 
 ---
+
+## Install
+
+Open **Terminal**, paste this line and press Return:
+
+```bash
+git clone https://github.com/gaganrasineni08/NotchPilot.git && cd NotchPilot && ./install.sh
+```
+
+It builds the app on your Mac in about a minute, puts it in Applications and opens it. Then move the pointer to your notch.
+
+> [!NOTE]
+> You need macOS 14 or later and Apple's free Command Line Tools, but not Xcode. If the tools are missing, your Mac offers to install them. When that has finished, run the line above again, or just `./install.sh` if the `NotchPilot` folder already exists.
+
+| | |
+|---|---|
+| **Update** | `git pull && ./install.sh` inside the `NotchPilot` folder. Your settings stay. |
+| **Start with your Mac** | Settings → General → *Open NotchPilot at login* |
+| **Uninstall** | Disconnect Claude Code in Settings if you connected it, quit NotchPilot, then drag it from Applications to the Trash. |
+
+Real Liquid Glass needs macOS 26 or later and Command Line Tools 26 or later. Without them you get a frosted look instead. No notch? NotchPilot becomes a pill at the top of the screen.
+
+NotchPilot is built and tested on macOS 27 with an Apple silicon MacBook. Other setups should work, but haven't been tried yet.
