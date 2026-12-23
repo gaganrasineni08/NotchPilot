@@ -44,3 +44,9 @@ It builds the app on your Mac in about a minute, puts it in Applications and ope
 Real Liquid Glass needs macOS 26 or later and Command Line Tools 26 or later. Without them you get a frosted look instead. No notch? NotchPilot becomes a pill at the top of the screen.
 
 NotchPilot is built and tested on macOS 27 with an Apple silicon MacBook. Other setups should work, but haven't been tried yet.
+
+## It works while it's closed
+
+What's going on sits quietly on both sides of the notch.
+
+<img src="docs/live.webp" width="100%" alt="The closed notch showing music, a focus session, a countdown, reading aloud, volume, charging, headphones and a reminder">
