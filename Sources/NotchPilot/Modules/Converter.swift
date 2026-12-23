@@ -10,6 +10,49 @@ enum ConvertTarget: String, CaseIterable, Identifiable {
     case png = "PNG", jpg = "JPG", heic = "HEIC", tiff = "TIFF", pdf = "PDF", txt = "TXT"
     case pngPages = "PNG pages", mp4 = "MP4", mov = "MOV", m4a = "M4A", gif = "GIF"
     var id: String { rawValue }
+
+    var hint: String {
+        switch self {
+        case .png: return "Sharp, keeps see-through areas"
+        case .jpg: return "Small, opens anywhere"
+        case .heic: return "Smallest, best on Apple"
+        case .tiff: return "Full quality, for print"
+        case .pdf: return "Easy to send and print"
+        case .txt: return "Just the words"
+        case .pngPages: return "One picture per page"
+        case .mp4: return "Plays everywhere"
+        case .mov: return "Best for editing on a Mac"
+        case .m4a: return "Only the sound"
+        case .gif: return "Loops, no sound"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .png, .jpg, .heic, .tiff: return "photo.fill"
+        case .pdf: return "doc.richtext.fill"
+        case .txt: return "doc.plaintext.fill"
+        case .pngPages: return "photo.stack.fill"
+        case .mp4, .mov: return "film.fill"
+        case .m4a: return "waveform"
+        case .gif: return "sparkles.rectangle.stack.fill"
+        }
+    }
+
+    var colors: [Color] {
+        switch self {
+        case .png, .pngPages: return Module.weather.tint
+        case .jpg: return Module.converter.tint
+        case .heic: return Module.agents.tint
+        case .tiff: return Module.tools.tint
+        case .pdf: return Module.calendar.tint
+        case .txt: return Module.camera.tint
+        case .mp4: return Module.clipboard.tint
+        case .mov: return Module.stats.tint
+        case .m4a: return Module.music.tint
+        case .gif: return Module.text.tint
+        }
+    }
 }
 
 final class ConverterStore: ObservableObject {
@@ -20,13 +63,18 @@ final class ConverterStore: ObservableObject {
     @Published var busy = false
     @Published var progress: Double = 0
     @Published var message = ""
+    @Published var failed = false
     @Published var lastOutput: URL?
+    /// The format being made right now.
+    @Published var current: ConvertTarget?
 
     private var exportTimer: Timer?
 
     func load(_ url: URL) {
         input = url
         lastOutput = nil
+        current = nil
+        failed = false
         message = ""
         targets = Self.targets(for: url)
         if targets.isEmpty { message = "This file type isn't supported yet." }
@@ -46,7 +94,9 @@ final class ConverterStore: ObservableObject {
     }
 
     private func outputURL(_ input: URL, ext: String, folder: Bool = false) -> URL {
-        let dir = input.deletingLastPathComponent()
+        // Next to the original. Downloads stands in when that place can't be written to, like a disk image or a locked folder.
+        var dir = input.deletingLastPathComponent()
+        if !FileManager.default.isWritableFile(atPath: dir.path) { dir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0] }
         let base = input.deletingPathExtension().lastPathComponent
         var n = 0
         while true {
@@ -60,6 +110,9 @@ final class ConverterStore: ObservableObject {
     func convert(_ target: ConvertTarget) {
         guard let input, !busy else { return }
         busy = true
+        current = target
+        lastOutput = nil
+        failed = false
         progress = 0
         message = "Converting to \(target.rawValue)…"
         let work: () throws -> URL = { [self] in
@@ -108,7 +161,8 @@ final class ConverterStore: ObservableObject {
 
     private func fail(_ e: Error) {
         busy = false
-        message = "Failed: \(e.localizedDescription)"
+        failed = true
+        message = e.localizedDescription
     }
 
     private struct ConvertError: LocalizedError {
@@ -120,20 +174,36 @@ final class ConverterStore: ObservableObject {
 
     private func image(_ input: URL, to type: UTType, ext: String) throws -> URL {
         guard let src = CGImageSourceCreateWithURL(input as CFURL, nil),
-              let img = CGImageSourceCreateImageAtIndex(src, 0, nil) else { throw ConvertError("Can't read image") }
+              var img = CGImageSourceCreateImageAtIndex(src, 0, nil) else { throw ConvertError("This picture can't be opened. The file may be damaged.") }
         let out = outputURL(input, ext: ext)
         guard let dst = CGImageDestinationCreateWithURL(out as CFURL, type.identifier as CFString, 1, nil)
         else { throw ConvertError("Can't write \(ext.uppercased())") }
         let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] ?? [:]
         var opts = props
         opts[kCGImageDestinationLossyCompressionQuality] = 0.9
+        // Phone photos are often stored sideways with a note saying which way is up. Not every app reads that note, so turn the picture itself.
+        if let turn = props[kCGImagePropertyOrientation] as? Int, turn != 1,
+           let upright = CGImageSourceCreateThumbnailAtIndex(src, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+                                                                      kCGImageSourceThumbnailMaxPixelSize: max(img.width, img.height)] as CFDictionary) {
+            img = upright
+            opts[kCGImagePropertyOrientation] = 1
+            if var tiff = opts[kCGImagePropertyTIFFDictionary] as? [CFString: Any] { tiff[kCGImagePropertyTIFFOrientation] = 1; opts[kCGImagePropertyTIFFDictionary] = tiff }
+        }
+        // JPG has no see-through areas: put the picture on white, or they come out black.
+        if type == .jpeg, ![.none, .noneSkipFirst, .noneSkipLast].contains(img.alphaInfo),
+           let ctx = CGContext(data: nil, width: img.width, height: img.height, bitsPerComponent: 8, bytesPerRow: 0,
+                               space: img.colorSpace.flatMap { $0.model == .rgb && $0.supportsOutput ? $0 : nil } ?? CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) {
+            let all = CGRect(x: 0, y: 0, width: img.width, height: img.height)
+            ctx.setFillColor(.white); ctx.fill(all); ctx.draw(img, in: all)
+            img = ctx.makeImage() ?? img
+        }
         CGImageDestinationAddImage(dst, img, opts as CFDictionary)
         guard CGImageDestinationFinalize(dst) else { throw ConvertError("Encoding failed") }
         return out
     }
 
     private func imageToPDF(_ input: URL) throws -> URL {
-        guard let img = NSImage(contentsOf: input), let page = PDFPage(image: img) else { throw ConvertError("Can't read image") }
+        guard let img = NSImage(contentsOf: input), let page = PDFPage(image: img) else { throw ConvertError("This picture can't be opened. The file may be damaged.") }
         let doc = PDFDocument()
         doc.insert(page, at: 0)
         let out = outputURL(input, ext: "pdf")
@@ -144,10 +214,10 @@ final class ConverterStore: ObservableObject {
     // MARK: PDF
 
     private func pdfToText(_ input: URL) throws -> URL {
-        guard let doc = PDFDocument(url: input) else { throw ConvertError("Can't open PDF") }
+        guard let doc = PDFDocument(url: input) else { throw ConvertError("This PDF can't be opened. It may be damaged or locked with a password.") }
         let text = doc.string ?? ""
         if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            throw ConvertError("No text layer (scanned PDF?)")
+            throw ConvertError("There are no words in this PDF, only pictures of them.")
         }
         let out = outputURL(input, ext: "txt")
         try text.write(to: out, atomically: true, encoding: .utf8)
@@ -155,7 +225,7 @@ final class ConverterStore: ObservableObject {
     }
 
     private func pdfPages(_ input: URL, type: UTType, ext: String) throws -> URL {
-        guard let doc = PDFDocument(url: input) else { throw ConvertError("Can't open PDF") }
+        guard let doc = PDFDocument(url: input) else { throw ConvertError("This PDF can't be opened. It may be damaged or locked with a password.") }
         let folder = outputURL(input, ext: "", folder: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         for i in 0..<doc.pageCount {
@@ -183,7 +253,13 @@ final class ConverterStore: ObservableObject {
             return try NSAttributedString(url: input, options: [.documentType: NSAttributedString.DocumentType.rtf], documentAttributes: nil)
         }
         if ext == "html" || ext == "htm" {
-            return try NSAttributedString(url: input, options: [.documentType: NSAttributedString.DocumentType.html], documentAttributes: nil)
+            // macOS reads web pages on the main thread only. Pictures, styles and scripts are left out, so the page can't load anything from the internet.
+            let raw = try Data(contentsOf: input), page = String(data: raw, encoding: .utf8) ?? String(data: raw, encoding: .isoLatin1) ?? ""
+            let bare = page.replacingOccurrences(of: "(?is)<(script|style|iframe|object|video|audio)\\b.*?</\\1\\s*>|<(img|link|script|iframe|object|embed|source|video|audio|base|meta)\\b[^>]*>", with: "", options: .regularExpression)
+            let data = Data(bare.utf8)
+            return try DispatchQueue.main.sync {
+                try NSAttributedString(data: data, options: [.documentType: NSAttributedString.DocumentType.html, .characterEncoding: String.Encoding.utf8.rawValue], documentAttributes: nil)
+            }
         }
         let s = try String(contentsOf: input, encoding: .utf8)
         if ext == "md" || ext == "markdown",
@@ -235,6 +311,14 @@ final class ConverterStore: ObservableObject {
 
     private func exportAV(_ input: URL, target: ConvertTarget) {
         let asset = AVURLAsset(url: input)
+        guard target == .m4a else { export(asset, input, target); return }
+        asset.loadTracks(withMediaType: .audio) { tracks, _ in
+            let silent = tracks?.isEmpty ?? true
+            DispatchQueue.main.async { silent ? self.fail(ConvertError("This video has no sound")) : self.export(asset, input, target) }
+        }
+    }
+
+    private func export(_ asset: AVURLAsset, _ input: URL, _ target: ConvertTarget) {
         let preset = target == .m4a ? AVAssetExportPresetAppleM4A : AVAssetExportPresetHighestQuality
         guard let session = AVAssetExportSession(asset: asset, presetName: preset) else {
             fail(ConvertError("Can't export this file")); return
@@ -256,6 +340,18 @@ final class ConverterStore: ObservableObject {
         }
     }
 
+    /// The length of a film. Waits for it, so only for work that is already off the main thread.
+    private func seconds(_ asset: AVURLAsset) -> Double {
+        final class Box: @unchecked Sendable { var value = 0.0 }
+        let box = Box(), done = DispatchSemaphore(value: 0)
+        Task.detached {
+            if let d = try? await asset.load(.duration), d.isNumeric { box.value = d.seconds }
+            done.signal()
+        }
+        done.wait()
+        return box.value
+    }
+
     private func videoToGIF(_ input: URL) throws -> URL {
         let asset = AVURLAsset(url: input)
         let gen = AVAssetImageGenerator(asset: asset)
@@ -263,7 +359,7 @@ final class ConverterStore: ObservableObject {
         gen.maximumSize = CGSize(width: 480, height: 480)
         gen.requestedTimeToleranceBefore = .zero
         gen.requestedTimeToleranceAfter = .zero
-        let duration = min(CMTimeGetSeconds(asset.duration), 15) // cap GIFs at 15 s
+        let duration = min(seconds(asset), 15) // cap GIFs at 15 s
         let fps = 10.0
         let count = max(Int(duration * fps), 1)
         let out = outputURL(input, ext: "gif")
@@ -282,67 +378,5 @@ final class ConverterStore: ObservableObject {
         }
         guard CGImageDestinationFinalize(dst) else { throw ConvertError("GIF encoding failed") }
         return out
-    }
-}
-
-struct ConverterView: View {
-    @ObservedObject var c = ConverterStore.shared
-    @ObservedObject var s = AppSettings.shared
-    @Local private var targeted = false
-
-    var body: some View {
-        HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(targeted ? s.accent : .white.opacity(0.18), style: StrokeStyle(lineWidth: 1.5, dash: [6]))
-                    .background(Color.white.opacity(targeted ? 0.12 : 0.05), in: RoundedRectangle(cornerRadius: 16))
-                if let u = c.input {
-                    VStack(spacing: 6) {
-                        Image(nsImage: NSWorkspace.shared.icon(forFile: u.path)).resizable().frame(width: 56, height: 56)
-                        Text(u.lastPathComponent).font(.system(size: 11)).lineLimit(2).multilineTextAlignment(.center)
-                    }
-                    .padding(8)
-                } else {
-                    EmptyHint(icon: "arrow.down.doc", text: "Drop a file to convert\nImages · PDF · Text · Video · Audio")
-                }
-            }
-            .frame(width: 190)
-            .onDrop(of: [.fileURL], isTargeted: $targeted) { providers in
-                loadFileURLs(providers) { if let u = $0.first { c.load(u) } }
-                return true
-            }
-
-            VStack(alignment: .leading, spacing: 10) {
-                Text("Convert to").font(.system(size: 12, weight: .semibold)).foregroundStyle(.white.opacity(0.7))
-                if c.targets.isEmpty {
-                    Text("PNG · JPG · HEIC · TIFF · PDF · TXT · MP4 · MOV · M4A · GIF")
-                        .font(.system(size: 11)).foregroundStyle(.white.opacity(0.4))
-                } else {
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 6) {
-                        ForEach(c.targets) { t in
-                            Button(t.rawValue) { c.convert(t) }
-                                .buttonStyle(.bordered).controlSize(.regular)
-                                .disabled(c.busy)
-                        }
-                    }
-                }
-                if c.busy {
-                    ProgressView(value: c.progress).tint(s.accent)
-                }
-                if !c.message.isEmpty {
-                    HStack {
-                        Text(c.message).font(.system(size: 11)).foregroundStyle(.white.opacity(0.7)).lineLimit(2)
-                        if let out = c.lastOutput {
-                            Button("Show") { NSWorkspace.shared.activateFileViewerSelecting([out]) }
-                                .buttonStyle(.link).font(.system(size: 11))
-                        }
-                    }
-                }
-                Text("Saved next to the original and added to the Tray.")
-                    .font(.system(size: 10)).foregroundStyle(.white.opacity(0.35))
-                Spacer(minLength: 0)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
     }
 }
