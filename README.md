@@ -78,3 +78,28 @@ Drag a dial to set a focus session, wind up a countdown, or start the stopwatch.
 Your day on a departures board. **Join** a Meet, Zoom, Teams, Webex or FaceTime call in one click, or type "Dentist Friday 4pm" to add an event.
 
 <img src="docs/calendar.webp" width="100%" alt="Calendar tab with a flip date, month view and departures board">
+
+### And the rest
+
+<table>
+<tr>
+<td width="50%"><img src="docs/home.webp" alt="Home tab"><br><b>Home</b><br>The things you check most, side by side. You choose the cards.</td>
+<td width="50%"><img src="docs/weather.webp" alt="Weather tab"><br><b>Weather</b><br>A sky that matches the one outside, the hours ahead and the week.</td>
+</tr>
+<tr>
+<td><img src="docs/tray.webp" alt="Tray tab"><br><b>Tray</b><br>Park files here and drag them out later, or AirDrop them.</td>
+<td><img src="docs/converter.webp" alt="Convert tab"><br><b>Convert</b><br>Pictures, video, PDFs, documents and sound, converted on your Mac.</td>
+</tr>
+<tr>
+<td><img src="docs/text.webp" alt="Text tab"><br><b>Text</b><br>Paste text and have it read aloud, cleaned up or rewritten.</td>
+<td><img src="docs/clipboard.webp" alt="Clipboard tab"><br><b>Clipboard</b><br>What you copied, searchable and pinnable. Skips password managers.</td>
+</tr>
+<tr>
+<td><img src="docs/todos.webp" alt="To-dos tab"><br><b>To-dos</b><br>Glass notes. Write "Call Mom at 5pm" and it reminds you.</td>
+<td><img src="docs/camera.webp" alt="Mirror tab"><br><b>Mirror</b><br>Check your face, light and microphone before a call.</td>
+</tr>
+<tr>
+<td><img src="docs/tools.webp" alt="Tools tab"><br><b>Tools</b><br>Keep awake, colour picker, QR codes, a calculator that knows units and currencies, and more.</td>
+<td><img src="docs/agents.webp" alt="Agents tab"><br><b>Agents</b><br>What Claude Code and Codex have been up to.</td>
+</tr>
+</table>
