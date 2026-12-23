@@ -50,3 +50,7 @@ NotchPilot is built and tested on macOS 27 with an Apple silicon MacBook. Other 
 What's going on sits quietly on both sides of the notch.
 
 <img src="docs/live.webp" width="100%" alt="The closed notch showing music, a focus session, a countdown, reading aloud, volume, charging, headphones and a reminder">
+
+## Fourteen tabs
+
+<img src="docs/hero.webp" width="100%" alt="NotchPilot open on a MacBook screen">
