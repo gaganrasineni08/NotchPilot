@@ -54,3 +54,9 @@ What's going on sits quietly on both sides of the notch.
 ## Fourteen tabs
 
 <img src="docs/hero.webp" width="100%" alt="NotchPilot open on a MacBook screen">
+
+### Music
+
+A turntable that spins with your song, in the colours of its cover. Lyrics follow along line by line, and clicking a line jumps to it. Works with Apple Music and Spotify.
+
+<img src="docs/music.webp" width="100%" alt="Music tab with a glass turntable, player controls and synced lyrics">
