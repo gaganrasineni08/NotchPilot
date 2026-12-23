@@ -18,7 +18,7 @@ struct AgentEvent: Identifiable {
     let source: String
     let text: String
     let cwd: String
-    let date = Date()
+    var date = Date()
 }
 
 final class AgentStore: ObservableObject {
@@ -26,8 +26,8 @@ final class AgentStore: ObservableObject {
     @Published var pending: [AgentRequest] = []
     @Published var events: [AgentEvent] = []
     @Published var serverStatus = "Stopped"
-    @Published var alwaysAllow: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "alwaysAllowTools") ?? []) {
-        didSet { UserDefaults.standard.set(Array(alwaysAllow), forKey: "alwaysAllowTools") }
+    @Published var alwaysAllow: Set<String> = Set(prefs.stringArray(forKey: "alwaysAllowTools") ?? []) {
+        didSet { prefs.set(Array(alwaysAllow), forKey: "alwaysAllowTools") }
     }
     let server = LocalServer()
 
@@ -166,6 +166,7 @@ final class AgentStore: ObservableObject {
 
     /// Adds NotchPilot hooks to ~/.claude/settings.json (keeps a .bak copy of the original).
     func installClaudeHooks() throws -> String {
+        if Demo.on { return "~/.claude/settings.json" }
         let scripts = try writeScripts()
         let fm = FileManager.default
         let dir = fm.homeDirectoryForCurrentUser.appendingPathComponent(".claude", isDirectory: true)
@@ -203,6 +204,7 @@ final class AgentStore: ObservableObject {
     }
 
     func uninstallClaudeHooks() throws {
+        if Demo.on { return }
         let file = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/settings.json")
         guard let data = try? Data(contentsOf: file),
               var root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -220,6 +222,7 @@ final class AgentStore: ObservableObject {
     }
 
     var claudeHooksInstalled: Bool {
+        if Demo.on { return true }
         let file = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/settings.json")
         guard let s = try? String(contentsOf: file, encoding: .utf8) else { return false }
         return s.contains(".notchpilot/claude-permission.sh")
@@ -279,6 +282,10 @@ final class LocalServer {
     }
 
     @MainActor private func routeOnMain(_ req: HTTPRequest, _ conn: NWConnection) {
+        guard !req.isFromWebPage else {
+            Self.reply(conn, Data(#"{"error":"not for web pages"}"#.utf8), status: "403 Forbidden")
+            return
+        }
         switch (req.method, req.path) {
         case ("POST", "/claude/permission"):
             var answered = false
@@ -308,10 +315,54 @@ final class LocalServer {
             NotchController.shared.expand(name.flatMap(Module.init(rawValue:)))
             NotchController.shared.pinned = true
             Self.reply(conn, Data(#"{"ok":true}"#.utf8))
+        case ("GET", let path) where path.hasPrefix("/settings"):
+            SettingsWindow.shared.show(tab: path.split(separator: "/").dropFirst().first.map(String.init))
+            #if DEBUG
+            if path.hasSuffix("/tall") { SettingsWindow.shared.window?.setContentSize(NSSize(width: 860, height: 900)) }
+            #endif
+            Self.reply(conn, Data(#"{"ok":true}"#.utf8))
         case ("GET", "/close"):
             NotchController.shared.pinned = false
             NotchController.shared.collapse()
             Self.reply(conn, Data(#"{"ok":true}"#.utf8))
+        #if DEBUG
+        case ("GET", "/welcome"):
+            WelcomeWindow.shared.show()
+            Self.reply(conn, Data(#"{"ok":true}"#.utf8))
+        case ("GET", let path) where path.hasPrefix("/drop"):
+            // Debug builds only: show the drop shelf without a real drag.
+            if path.hasSuffix("/end") { NotchController.shared.endPreview() }
+            else { NotchController.shared.previewDrop(path.hasSuffix("/text") ? .text : .files) }
+            Self.reply(conn, Data(#"{"ok":true}"#.utf8))
+        case ("GET", let path) where path.hasPrefix("/demo/") && Demo.on:
+            Demo.scene(String(path.dropFirst(6)))
+            Self.reply(conn, Data(#"{"ok":true}"#.utf8))
+        case ("GET", let path) where path.hasPrefix("/input/"):
+            Task { @MainActor in Self.reply(conn, Data(await DebugInput.run(path).utf8)) }
+        case ("GET", "/check/convert"):
+            Task { @MainActor in Self.reply(conn, Data(await ConvertCheck.run().utf8)) }
+        case ("GET", "/check/drag"):
+            Task { @MainActor in Self.reply(conn, Data(await DragCheck.run().utf8)) }
+        case ("GET", "/rate"):
+            // How often the island is laid out again in a second, and which stores asked for it.
+            Task { @MainActor in Self.reply(conn, Data(await DebugRate.run().utf8)) }
+        case ("GET", let path) where path.hasPrefix("/movie/"):
+            // /movie/<seconds>: films the island into a folder of TIFFs named by their time in milliseconds.
+            let seconds = Double(path.dropFirst(7)) ?? 3
+            Task { @MainActor in Self.reply(conn, Data((await DebugMovie.record(NotchController.shared.panel, seconds: seconds)).utf8)) }
+        case ("GET", let path) where path.hasPrefix("/wall"):
+            Task { @MainActor in DebugShot.hang(path == "/wall"); Self.reply(conn, Data("ok\n".utf8)) }
+        case ("GET", "/shot/wall"):
+            Task { @MainActor in
+                if let png = await DebugShot.onWall() { Self.reply(conn, png) } else { Self.reply(conn, Data("no picture\n".utf8), status: "500 Internal Server Error") }
+            }
+        case ("GET", let path) where path.hasPrefix("/shot"):
+            let window: NSWindow? = path.hasSuffix("/settings") ? SettingsWindow.shared.window : (path.hasSuffix("/welcome") ? WelcomeWindow.shared.window : NotchController.shared.panel)
+            Task { @MainActor in
+                if let png = await DebugShot.png(window, clear: path.contains("/clear")) { Self.reply(conn, png) }
+                else { Self.reply(conn, Data(#"{"error":"no picture"}"#.utf8), status: "500 Internal Server Error") }
+            }
+        #endif
         case ("GET", "/health"):
             Self.reply(conn, Data(#"{"ok":true,"app":"NotchPilot"}"#.utf8))
         default:
@@ -330,6 +381,16 @@ struct HTTPRequest {
     let method: String
     let path: String
     let body: Data
+    private var headers: [String: String] = [:]
+
+    /// Web pages can reach 127.0.0.1 too, and must not be able to open the island (or its camera tab) or fake an agent request.
+    /// Browsers always say so in these headers; curl, Shortcuts and the hook scripts never send them.
+    /// The Host check stops pages that point their own domain name at this Mac.
+    var isFromWebPage: Bool {
+        if ["origin", "referer", "sec-fetch-site", "sec-fetch-mode"].contains(where: { headers[$0] != nil }) { return true }
+        guard let host = headers["host"]?.split(separator: ":").first else { return false }
+        return !["127.0.0.1", "localhost"].contains(host.lowercased())
+    }
 
     init?(_ data: Data) {
         guard let sep = data.range(of: Data("\r\n\r\n".utf8)),
@@ -337,99 +398,15 @@ struct HTTPRequest {
         let lines = head.components(separatedBy: "\r\n")
         let first = lines.first?.split(separator: " ") ?? []
         guard first.count >= 2 else { return nil }
-        var length = 0
         for l in lines.dropFirst() {
             let kv = l.split(separator: ":", maxSplits: 1)
-            if kv.count == 2, kv[0].lowercased() == "content-length" {
-                length = Int(kv[1].trimmingCharacters(in: .whitespaces)) ?? 0
-            }
+            if kv.count == 2 { headers[kv[0].lowercased()] = kv[1].trimmingCharacters(in: .whitespaces) }
         }
+        let length = max(Int(headers["content-length"] ?? "") ?? 0, 0)
         let bodyStart = sep.upperBound
         guard data.count - bodyStart >= length else { return nil }
         method = String(first[0])
         path = String(first[1]).components(separatedBy: "?")[0]
         body = data.subdata(in: bodyStart..<(bodyStart + length))
-    }
-}
-
-// MARK: - View
-
-struct AgentsView: View {
-    @ObservedObject var a = AgentStore.shared
-
-    var body: some View {
-        if let r = a.pending.first {
-            RequestCard(r: r, more: a.pending.count - 1)
-        } else if a.events.isEmpty {
-            VStack(spacing: 8) {
-                EmptyHint(icon: "sparkles", text: a.claudeHooksInstalled
-                          ? "Waiting for Claude Code. Permission prompts will appear here."
-                          : "Connect Claude Code in Settings → AI Agents\nto approve tool calls from the notch.")
-                if !a.claudeHooksInstalled {
-                    Button("Open AI Agent settings") { SettingsWindow.shared.show(tab: "agents") }.buttonStyle(.bordered)
-                }
-            }
-        } else {
-            ScrollView {
-                VStack(spacing: 5) {
-                    ForEach(a.events) { e in
-                        HStack(spacing: 8) {
-                            Image(systemName: e.source == "Codex" ? "terminal" : "sparkles")
-                                .foregroundStyle(e.source == "Codex" ? .cyan : .orange)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(e.text).font(.system(size: 12)).lineLimit(2)
-                                Text("\(e.source) · \(URL(fileURLWithPath: e.cwd).lastPathComponent)")
-                                    .font(.system(size: 10)).foregroundStyle(.white.opacity(0.5))
-                            }
-                            Spacer()
-                            Text(e.date, style: .time).font(.system(size: 10)).foregroundStyle(.white.opacity(0.4))
-                        }
-                        .padding(6)
-                        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
-                    }
-                }
-            }
-        }
-    }
-}
-
-struct RequestCard: View {
-    var r: AgentRequest
-    var more: Int
-    @ObservedObject var a = AgentStore.shared
-
-    var body: some View {
-        Card {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Image(systemName: "sparkles").foregroundStyle(.orange)
-                    Text("\(r.source) wants to use ").foregroundStyle(.white.opacity(0.7)) + Text(r.tool).bold()
-                    Spacer()
-                    if more > 0 { Text("+\(more) more").font(.system(size: 10)).foregroundStyle(.orange) }
-                    Text(URL(fileURLWithPath: r.cwd).lastPathComponent).font(.system(size: 10))
-                        .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(Color.white.opacity(0.1), in: Capsule())
-                }
-                .font(.system(size: 12))
-                ScrollView {
-                    Text(r.summary).font(.system(size: 12, design: .monospaced))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .textSelection(.enabled)
-                }
-                .padding(8)
-                .background(Color.black.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
-                HStack(spacing: 8) {
-                    Button { a.decide(r, allow: true) } label: { Label("Allow", systemImage: "checkmark").frame(minWidth: 80) }
-                        .buttonStyle(.borderedProminent).tint(.green).keyboardShortcut(.return, modifiers: [])
-                    Button { a.decide(r, allow: false) } label: { Label("Deny", systemImage: "xmark").frame(minWidth: 70) }
-                        .buttonStyle(.borderedProminent).tint(.red)
-                    Button("Always allow \(r.tool)") { a.decide(r, allow: true, always: true) }.buttonStyle(.bordered)
-                    Spacer()
-                    Button("Ask in terminal") { a.defer_(r) }.buttonStyle(.plain)
-                        .font(.system(size: 11)).foregroundStyle(.white.opacity(0.6))
-                }
-                .controlSize(.large)
-            }
-        }
     }
 }
