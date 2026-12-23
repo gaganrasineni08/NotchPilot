@@ -8,14 +8,22 @@ import Darwin
 // MARK: - Camera mirror
 
 final class CameraModel: ObservableObject {
+    /// The softbox: the Mirror tab turns white and lights your face.
+    @Published var light = false
     static let shared = CameraModel()
     let session = AVCaptureSession()
     @Published var denied = false
     @Published var noCamera = false
     private var configured = false
     private let q = DispatchQueue(label: "notchpilot.camera")
+    private let photo = AVCapturePhotoOutput()
+    private var grabber: PhotoGrabber?
 
     func start() {
+        #if DEBUG
+        // Layout checks must not switch the camera on.
+        if Demo.on || UserDefaults.standard.bool(forKey: "debugNoCamera") { return }
+        #endif
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized: run()
         case .notDetermined:
@@ -38,6 +46,7 @@ final class CameraModel: ObservableObject {
                     return
                 }
                 self.session.addInput(input)
+                if self.session.canAddOutput(self.photo) { self.session.addOutput(self.photo) }
                 self.session.commitConfiguration()
                 self.configured = true
             }
@@ -46,6 +55,36 @@ final class CameraModel: ObservableObject {
     }
 
     func stop() { q.async { if self.session.isRunning { self.session.stopRunning() } } }
+
+    /// Takes a picture and puts it in the Tray.
+    func snap(_ done: @escaping (URL?) -> Void) {
+        q.async {
+            guard self.configured, self.session.isRunning, self.photo.connection(with: .video) != nil else {
+                DispatchQueue.main.async { done(nil) }
+                return
+            }
+            let grabber = PhotoGrabber { data in
+                let stamp = Date().formatted(.dateTime.year().month().day().hour().minute().second())
+                let url = FileActions.output("Photo \(stamp)", "jpg")
+                let saved = data.map { (try? $0.write(to: url)) != nil } ?? false
+                DispatchQueue.main.async { done(saved ? url : nil) }
+                self.q.async { self.grabber = nil }
+            }
+            self.grabber = grabber
+            let jpeg = self.photo.availablePhotoCodecTypes.contains(.jpeg)
+            let settings = jpeg ? AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.jpeg]) : AVCapturePhotoSettings()
+            self.photo.capturePhoto(with: settings, delegate: grabber)
+        }
+    }
+}
+
+final class PhotoGrabber: NSObject, AVCapturePhotoCaptureDelegate {
+    private let done: (Data?) -> Void
+    init(_ done: @escaping (Data?) -> Void) { self.done = done }
+
+    func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
+        done(error == nil ? photo.fileDataRepresentation() : nil)
+    }
 }
 
 final class PreviewNSView: NSView {
@@ -75,43 +114,6 @@ struct CameraPreview: NSViewRepresentable {
     func updateNSView(_ v: PreviewNSView, context: Context) { v.needsLayout = true }
 }
 
-struct CameraView: View {
-    @ObservedObject var cam = CameraModel.shared
-    @Local private var zoom: CGFloat = 1
-
-    var body: some View {
-        Group {
-            if cam.denied {
-                EmptyHint(icon: "video.slash", text: "Camera access is off.\nSystem Settings → Privacy & Security → Camera")
-            } else if cam.noCamera {
-                EmptyHint(icon: "video.slash", text: "No camera found")
-            } else {
-                HStack(spacing: 12) {
-                    CameraPreview(session: cam.session)
-                        .scaleEffect(zoom)
-                        .frame(width: 300)
-                        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(.white.opacity(0.15)))
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("Mirror").font(.system(size: 15, weight: .bold))
-                        Text("Check your hair before the call. The camera turns off as soon as the notch closes.")
-                            .font(.system(size: 11)).foregroundStyle(.white.opacity(0.6))
-                        HStack {
-                            Image(systemName: "minus.magnifyingglass")
-                            Slider(value: $zoom, in: 1...2.5).controlSize(.mini)
-                            Image(systemName: "plus.magnifyingglass")
-                        }
-                        .font(.system(size: 11))
-                        Spacer()
-                    }
-                }
-            }
-        }
-        .onAppear { cam.start() }
-        .onDisappear { cam.stop() }
-    }
-}
-
 // MARK: - Calendar
 
 struct MeetingEvent: Identifiable {
@@ -131,19 +133,30 @@ final class CalendarStore: ObservableObject {
     @Published var events: [MeetingEvent] = []
     @Published var access: Bool? = nil
     @Published var eventDays: Set<String> = []
+    /// Which month the grid shows, counted from this one.
+    @Published var monthOffset = 0 { didSet { refresh() } }
     private var timer: Timer?
 
     private static let dayKey: DateFormatter = { let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; return f }()
     func hasEvents(on d: Date) -> Bool { eventDays.contains(Self.dayKey.string(from: d)) }
 
-    func start() {
-        guard AppSettings.shared.isOn(.calendar) else { return }
-        store.requestFullAccessToEvents { ok, _ in
-            DispatchQueue.main.async {
-                self.access = ok
-                if ok { self.refresh() }
+    /// macOS asks for permission only when someone presses "Show my calendar" (`ask`). Until then `access` stays nil.
+    func start(ask: Bool = false) {
+        guard !Demo.on, AppSettings.shared.isOn(.calendar) else { return }
+        switch EKEventStore.authorizationStatus(for: .event) {
+        case .fullAccess: access = true
+        case .notDetermined: guard ask else { return }
+        default: access = false
+        }
+        if access == true { refresh() } else {
+            store.requestFullAccessToEvents { ok, _ in
+                DispatchQueue.main.async {
+                    self.access = ok
+                    if ok { self.refresh() }
+                }
             }
         }
+        guard timer == nil else { return }
         NotificationCenter.default.addObserver(forName: .EKEventStoreChanged, object: store, queue: .main) { [weak self] _ in
             self?.refresh()
         }
@@ -151,16 +164,22 @@ final class CalendarStore: ObservableObject {
     }
 
     func refresh() {
-        guard access == true else { return }
+        guard access == true, !Demo.on else { return }
         let now = Date()
         let cal = Calendar.current
-        let monthStart = cal.date(from: cal.dateComponents([.year, .month], from: now))!
+        let thisMonth = cal.date(from: cal.dateComponents([.year, .month], from: now))!
+        let monthStart = cal.date(byAdding: .month, value: monthOffset, to: thisMonth)!
         let weekStart = cal.date(byAdding: .day, value: -7, to: monthStart)!
         let weekEnd = cal.date(byAdding: .day, value: 45, to: monthStart)!
-        let weekEvents = store.events(matching: store.predicateForEvents(withStart: weekStart, end: weekEnd, calendars: nil))
-        eventDays = Set(weekEvents.map { Self.dayKey.string(from: $0.startDate) })
+        var marked = store.events(matching: store.predicateForEvents(withStart: weekStart, end: weekEnd, calendars: nil))
+        if monthOffset != 0 {
+            // Home's week strip always needs the days around today.
+            marked += store.events(matching: store.predicateForEvents(withStart: now.addingTimeInterval(-5 * 86_400),
+                                                                      end: now.addingTimeInterval(5 * 86_400), calendars: nil))
+        }
+        eventDays = Set(marked.map { Self.dayKey.string(from: $0.startDate) })
         let pred = store.predicateForEvents(withStart: now.addingTimeInterval(-3600),
-                                            end: now.addingTimeInterval(36 * 3600), calendars: nil)
+                                            end: now.addingTimeInterval(7 * 86_400), calendars: nil)
         events = store.events(matching: pred)
             .filter { $0.endDate > now && $0.status != .canceled }
             .sorted { $0.startDate < $1.startDate }
@@ -171,6 +190,33 @@ final class CalendarStore: ObservableObject {
                                     start: e.startDate, end: e.endDate, color: Color(nsColor: e.calendar.color),
                                     link: link?.0, service: link?.1, allDay: e.isAllDay)
             }
+    }
+
+    #if DEBUG
+    func showSample(_ e: [MeetingEvent], marked: [Date]) {
+        access = true
+        events = e
+        eventDays = Set(marked.map { Self.dayKey.string(from: $0) })
+    }
+    #endif
+
+    /// "Dentist Friday 4pm" becomes an hour-long event in the default calendar. Returns what went wrong, if anything.
+    func quickAdd(_ hit: QuickDate.Hit) -> String? {
+        if Demo.on {
+            let e = MeetingEvent(id: UUID().uuidString, title: hit.title, start: hit.date, end: hit.date.addingTimeInterval(3600), color: .pink, link: nil, service: nil, allDay: false)
+            events = (events + [e]).sorted { $0.start < $1.start }
+            return nil
+        }
+        guard access == true else { return "Calendar access is off" }
+        guard let target = store.defaultCalendarForNewEvents else { return "No calendar to add it to" }
+        let e = EKEvent(eventStore: store)
+        e.title = hit.title.isEmpty ? "New event" : hit.title
+        e.startDate = hit.date
+        e.endDate = hit.date.addingTimeInterval(3600)
+        e.calendar = target
+        do { try store.save(e, span: .thisEvent) } catch { return error.localizedDescription }
+        refresh()
+        return nil
     }
 
     static let services: [(String, String)] = [
@@ -202,117 +248,6 @@ final class CalendarStore: ObservableObject {
         guard let e = imminent else { return "" }
         let m = Int(ceil(e.start.timeIntervalSinceNow / 60))
         return m <= 0 ? "Now" : "in \(m)m"
-    }
-}
-
-struct CalendarView: View {
-    @ObservedObject var cal = CalendarStore.shared
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 16) {
-            MonthGrid().frame(width: 230)
-            VDivider()
-            if cal.access == false {
-                EmptyHint(icon: "calendar.badge.exclamationmark", text: "Calendar access is off.\nSystem Settings → Privacy & Security → Calendars")
-            } else if cal.events.isEmpty {
-                EmptyHint(icon: "calendar.badge.checkmark", text: "No more events in the next day and a half 🎉")
-            } else {
-                HStack(alignment: .top, spacing: 12) {
-                    if let next = cal.events.first { NextMeetingCard(e: next).frame(width: 250) }
-                    ScrollView {
-                        VStack(spacing: 6) {
-                            ForEach(cal.events.dropFirst()) { e in EventRow(e: e) }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-struct MonthGrid: View {
-    @ObservedObject var cal = CalendarStore.shared
-    @ObservedObject var s = AppSettings.shared
-
-    var days: [Date?] {
-        let c = Calendar.current
-        let now = Date()
-        let start = c.date(from: c.dateComponents([.year, .month], from: now))!
-        let count = c.range(of: .day, in: .month, for: now)!.count
-        let lead = (c.component(.weekday, from: start) - c.firstWeekday + 7) % 7
-        return Array(repeating: nil, count: lead) + (0..<count).map { c.date(byAdding: .day, value: $0, to: start) }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(Date().formatted(.dateTime.month(.wide).year())).font(.system(size: 13, weight: .bold))
-            let symbols = Calendar.current.veryShortStandaloneWeekdaySymbols
-            let first = Calendar.current.firstWeekday - 1
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 7), spacing: 3) {
-                ForEach(0..<7, id: \.self) { i in
-                    Text(symbols[(i + first) % 7]).font(.system(size: 9, weight: .bold)).foregroundStyle(.white.opacity(0.35))
-                }
-                ForEach(Array(days.enumerated()), id: \.offset) { _, d in
-                    if let d {
-                        let today = Calendar.current.isDateInToday(d)
-                        VStack(spacing: 1) {
-                            Text(d.formatted(.dateTime.day()))
-                                .font(.system(size: 10.5, weight: today ? .bold : .medium)).monospacedDigit()
-                                .foregroundStyle(today ? .black : .white.opacity(d < Calendar.current.startOfDay(for: Date()) ? 0.35 : 0.8))
-                                .frame(width: 20, height: 18)
-                                .background(today ? s.accent : .clear, in: Circle())
-                            Circle().fill(cal.hasEvents(on: d) ? s.accent.opacity(0.8) : .clear).frame(width: 3, height: 3)
-                        }
-                    } else {
-                        Color.clear.frame(height: 22)
-                    }
-                }
-            }
-        }
-    }
-}
-
-struct NextMeetingCard: View {
-    var e: MeetingEvent
-    var body: some View {
-        Card {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(e.start <= Date() ? "NOW" : "NEXT").font(.system(size: 10, weight: .bold)).foregroundStyle(e.color)
-                Text(e.title).font(.system(size: 15, weight: .bold)).lineLimit(2)
-                Text(e.allDay ? "All day" : "\(e.start.formatted(date: .omitted, time: .shortened)) – \(e.end.formatted(date: .omitted, time: .shortened))")
-                    .font(.system(size: 11)).foregroundStyle(.white.opacity(0.6))
-                if !e.allDay {
-                    Text(e.start, style: .relative).font(.system(size: 11)).foregroundStyle(.white.opacity(0.5))
-                }
-                Spacer()
-                if let link = e.link {
-                    Button { NSWorkspace.shared.open(link) } label: {
-                        Label("Join \(e.service ?? "")", systemImage: "video.fill").frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent).tint(.green).controlSize(.large)
-                }
-            }
-        }
-    }
-}
-
-struct EventRow: View {
-    var e: MeetingEvent
-    var body: some View {
-        HStack(spacing: 8) {
-            Capsule().fill(e.color).frame(width: 3, height: 26)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(e.title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
-                Text(e.allDay ? "All day" : e.start.formatted(date: Calendar.current.isDateInToday(e.start) ? .omitted : .abbreviated, time: .shortened))
-                    .font(.system(size: 10)).foregroundStyle(.white.opacity(0.55))
-            }
-            Spacer()
-            if let link = e.link {
-                Button(e.service ?? "Join") { NSWorkspace.shared.open(link) }.buttonStyle(.bordered).controlSize(.small)
-            }
-        }
-        .padding(6)
-        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
     }
 }
 
@@ -385,20 +320,47 @@ final class StatsStore: ObservableObject {
     @Published var diskTotal: Double = 0
     @Published var uptime: TimeInterval = 0
     @Published var cpuHistory: [Double] = []
+    /// Bytes per second over Wi-Fi and Ethernet.
+    @Published var netDown: Double = 0
+    @Published var netUp: Double = 0
+    @Published var netHistory: [(down: Double, up: Double)] = []
+    @Published var topApps: [AppLoad] = []
+    /// Load of every processor core, 0...1.
+    @Published var cores: [Double] = []
+    /// Graphics load, when the Mac reports it.
+    @Published var gpu: Double?
+    @Published var heat = ProcessInfo.ThermalState.nominal
+    private var corePrev: [(busy: UInt32, all: UInt32)] = []
+    private var ticks = 0
+    private var listingApps = false
+    private var icons: [String: (image: NSImage?, at: Int)] = [:]
+    private var netPrev: (at: Date, counters: [String: (UInt32, UInt32)])?
     private var prev: (UInt32, UInt32, UInt32, UInt32)?
     private var timer: Timer?
 
     func start() {
+        sample()
         refresh()
-        timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             onMain {
-                guard NotchController.shared.isExpanded, [.stats, .home].contains(NotchController.shared.selected) else { return }
-                self?.refresh()
+                guard let self else { return }
+                self.ticks += 1
+                let c = NotchController.shared, even = self.ticks % 2 == 0
+                let open = c.isExpanded && c.selected == .stats
+                // Processor and network are two cheap reads, taken all the time so the graphs are already drawn when you look.
+                if even || open { self.sample() }
+                if open { self.refreshCores() }
+                guard even, c.isExpanded, [.stats, .home].contains(c.selected) else { return }
+                self.refresh()
+                if open { self.refreshApps() }
             }
         }
+        timer?.tolerance = 0.1
     }
 
-    func refresh() {
+    private func sample() {
+        if Demo.on { return }
+        refreshNetwork()
         var info = host_cpu_load_info()
         var count = mach_msg_type_number_t(MemoryLayout<host_cpu_load_info_data_t>.size / MemoryLayout<integer_t>.size)
         let r = withUnsafeMutablePointer(to: &info) {
@@ -417,7 +379,51 @@ final class StatsStore: ObservableObject {
             }
             prev = t
         }
+    }
 
+    /// Every core on its own, plus the graphics chip and how warm things are.
+    func refreshCores() {
+        if Demo.on { return }
+        var n: natural_t = 0, info: processor_info_array_t?, size: mach_msg_type_number_t = 0
+        if host_processor_info(mach_host_self(), PROCESSOR_CPU_LOAD_INFO, &n, &info, &size) == KERN_SUCCESS, let info {
+            var now: [(busy: UInt32, all: UInt32)] = []
+            for i in 0..<Int(n) {
+                let at = i * Int(CPU_STATE_MAX)
+                let user = UInt32(bitPattern: info[at + Int(CPU_STATE_USER)]), sys = UInt32(bitPattern: info[at + Int(CPU_STATE_SYSTEM)])
+                let idle = UInt32(bitPattern: info[at + Int(CPU_STATE_IDLE)]), nice = UInt32(bitPattern: info[at + Int(CPU_STATE_NICE)])
+                let busy = user &+ sys &+ nice
+                now.append((busy, busy &+ idle))
+            }
+            vm_deallocate(mach_task_self_, vm_address_t(UInt(bitPattern: info)), vm_size_t(size) * vm_size_t(MemoryLayout<integer_t>.stride))
+            if corePrev.count == now.count {
+                cores = zip(now, corePrev).map { a, b in
+                    let all = Double(a.all &- b.all)
+                    return all > 0 ? min(Double(a.busy &- b.busy) / all, 1) : 0
+                }
+            }
+            corePrev = now
+        }
+        gpu = Self.graphicsLoad()
+        heat = ProcessInfo.processInfo.thermalState
+    }
+
+    private static func graphicsLoad() -> Double? {
+        var list: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOAccelerator"), &list) == KERN_SUCCESS else { return nil }
+        defer { IOObjectRelease(list) }
+        var best: Double?
+        while true {
+            let one = IOIteratorNext(list)
+            guard one != 0 else { return best }
+            defer { IOObjectRelease(one) }
+            let p = IORegistryEntryCreateCFProperty(one, "PerformanceStatistics" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? [String: Any]
+            if let v = p?["Device Utilization %"] as? Int { best = max(best ?? 0, Double(v) / 100) }
+        }
+    }
+
+    /// Memory and storage, only while someone is looking.
+    func refresh() {
+        if Demo.on { return }
         var vm = vm_statistics64()
         var vmCount = mach_msg_type_number_t(MemoryLayout<vm_statistics64_data_t>.size / MemoryLayout<integer_t>.size)
         let vr = withUnsafeMutablePointer(to: &vm) {
@@ -436,69 +442,95 @@ final class StatsStore: ObservableObject {
         }
         uptime = ProcessInfo.processInfo.systemUptime
     }
+
+    /// Which apps are using the processor right now. Helper processes count towards the app they belong to.
+    func refreshApps() {
+        guard !listingApps, !Demo.on else { return }
+        listingApps = true
+        DispatchQueue.global(qos: .utility).async {
+            let found = Self.listApps()
+            DispatchQueue.main.async {
+                self.listingApps = false
+                guard !found.isEmpty else { return }
+                self.topApps = found.map { AppLoad(name: $0.name, cpu: $0.cpu, memory: $0.memory, icon: self.icon($0.name)) }
+            }
+        }
+    }
+
+    /// An app's icon, looked up once. Background programs have none; those are asked about again after half a minute.
+    private func icon(_ name: String) -> NSImage? {
+        if let known = icons[name], known.image != nil || ticks - known.at < 30 { return known.image }
+        let found = NSWorkspace.shared.runningApplications.first { $0.localizedName == name }?.icon
+        icons[name] = (found, ticks)
+        return found
+    }
+
+    private static func listApps() -> [AppLoad] {
+        let p = Process(), pipe = Pipe()
+        p.executableURL = URL(fileURLWithPath: "/bin/ps")
+        p.arguments = ["-Aceo", "pcpu=,rss=,comm="]
+        p.standardOutput = pipe
+        p.standardError = FileHandle.nullDevice
+        guard (try? p.run()) != nil else { return [] }
+        let out = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        p.waitUntilExit()
+        var cpu: [String: Double] = [:], mem: [String: Double] = [:]
+        for line in out.split(separator: "\n") {
+            let f = line.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
+            guard f.count == 3, let c = Double(f[0].replacingOccurrences(of: ",", with: ".")), let m = Double(f[1]) else { continue }
+            var name = f[2].trimmingCharacters(in: .whitespaces)
+            if let r = name.range(of: " Helper") { name = String(name[..<r.lowerBound]) }
+            if name.hasPrefix("com.apple.WebKit") { name = "Web pages" }
+            cpu[name, default: 0] += c
+            mem[name, default: 0] += m * 1024
+        }
+        return cpu.sorted { $0.value > $1.value }.prefix(5).map { AppLoad(name: $0.key, cpu: $0.value, memory: mem[$0.key] ?? 0) }
+    }
+
+    private func refreshNetwork() {
+        var list: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&list) == 0 else { return }
+        defer { freeifaddrs(list) }
+        var now: [String: (UInt32, UInt32)] = [:]
+        var p = list
+        while let i = p {
+            p = i.pointee.ifa_next
+            guard let a = i.pointee.ifa_addr, a.pointee.sa_family == UInt8(AF_LINK), let raw = i.pointee.ifa_data else { continue }
+            let name = String(cString: i.pointee.ifa_name)
+            guard name.hasPrefix("en") else { continue }
+            let d = raw.assumingMemoryBound(to: if_data.self).pointee
+            now[name] = (d.ifi_ibytes, d.ifi_obytes)
+        }
+        let t = Date()
+        if let last = netPrev {
+            let dt = t.timeIntervalSince(last.at)
+            if dt > 0.4, dt < 10 {
+                var down = 0.0, up = 0.0
+                // The counters are 32-bit and wrap around, so subtract with overflow.
+                for (name, c) in now { if let o = last.counters[name] { down += Double(c.0 &- o.0); up += Double(c.1 &- o.1) } }
+                netDown = down / dt
+                netUp = up / dt
+                netHistory.append((netDown, netUp))
+                if netHistory.count > 40 { netHistory.removeFirst() }
+            } else if dt <= 0.4 { return }
+        }
+        netPrev = (t, now)
+    }
+}
+
+/// "1.2 MB/s"
+func speed(_ bytesPerSecond: Double) -> String {
+    if bytesPerSecond < 1000 { return "0 KB/s" }
+    if bytesPerSecond < 1_000_000 { return "\(Int(bytesPerSecond / 1000)) KB/s" }
+    return String(format: bytesPerSecond < 10_000_000 ? "%.1f MB/s" : "%.0f MB/s", bytesPerSecond / 1_000_000)
 }
 
 func bytes(_ b: Double) -> String { ByteCountFormatter.string(fromByteCount: Int64(b), countStyle: .memory) }
 
-struct StatsView: View {
-    @ObservedObject var st = StatsStore.shared
-    @ObservedObject var b = BatteryStore.shared
-    @ObservedObject var s = AppSettings.shared
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Gauge3(title: "CPU", value: st.cpu, detail: "\(Int(st.cpu * 100))%", color: s.accent) {
-                Sparkline(values: st.cpuHistory, color: s.accent)
-            }
-            Gauge3(title: "Memory", value: st.memTotal > 0 ? st.memUsed / st.memTotal : 0,
-                   detail: "\(bytes(st.memUsed)) of \(bytes(st.memTotal))", color: .purple) { EmptyView() }
-            Gauge3(title: "Disk", value: st.diskTotal > 0 ? 1 - st.diskFree / st.diskTotal : 0,
-                   detail: "\(bytes(st.diskFree)) free", color: .orange) { EmptyView() }
-            if b.hasBattery {
-                Gauge3(title: "Battery", value: Double(b.percent) / 100,
-                       detail: b.isCharging ? "Charging" : (b.timeRemaining.map { "\($0 / 60)h \($0 % 60)m left" } ?? (b.pluggedIn ? "Plugged in" : "On battery")),
-                       color: b.percent <= 20 ? .red : .green) { EmptyView() }
-            }
-        }
-        .onAppear { st.refresh() }
-    }
-}
-
-struct Gauge3<Extra: View>: View {
-    var title: String
-    var value: Double
-    var detail: String
-    var color: Color
-    @ViewBuilder var extra: Extra
-
-    var body: some View {
-        Card {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(title).font(.system(size: 11, weight: .semibold)).foregroundStyle(.white.opacity(0.6))
-                Text("\(Int(value * 100))%").font(.system(size: 24, weight: .bold, design: .rounded)).monospacedDigit()
-                ProgressView(value: min(max(value, 0), 1)).tint(color)
-                Text(detail).font(.system(size: 10)).foregroundStyle(.white.opacity(0.5)).lineLimit(1)
-                extra
-            }
-        }
-    }
-}
-
-struct Sparkline: View {
-    var values: [Double]
-    var color: Color
-    var body: some View {
-        GeometryReader { g in
-            Path { p in
-                guard values.count > 1 else { return }
-                for (i, v) in values.enumerated() {
-                    let pt = CGPoint(x: g.size.width * CGFloat(i) / CGFloat(values.count - 1),
-                                     y: g.size.height * (1 - CGFloat(v)))
-                    i == 0 ? p.move(to: pt) : p.addLine(to: pt)
-                }
-            }
-            .stroke(color, lineWidth: 1.5)
-        }
-        .frame(height: 20)
-    }
+struct AppLoad: Identifiable, Equatable {
+    var name: String
+    var cpu: Double
+    var memory: Double
+    var icon: NSImage?
+    var id: String { name }
 }
