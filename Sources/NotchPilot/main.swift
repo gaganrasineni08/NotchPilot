@@ -7,27 +7,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         AppSettings.shared.applyAppearance()
-        Notifier.requestAuth()
+        NSApp.mainMenu = mainMenu()
+        if Demo.on {
+            NotchController.shared.setup()
+            AgentStore.shared.start()
+            Demo.load()
+            return
+        }
         NotchController.shared.setup()
         SoundStore.shared.start()
         WeatherStore.shared.start()
-        Watchers.start()
         _ = TimerStore.shared
-        MusicStore.shared.start()
         ClipboardStore.shared.start()
         CalendarStore.shared.start()
         BatteryStore.shared.start()
         StatsStore.shared.start()
         AgentStore.shared.start()
+        HotKey.shared.apply()
         setupStatusItem()
 
-        if !UserDefaults.standard.bool(forKey: "welcomed") {
-            UserDefaults.standard.set(true, forKey: "welcomed")
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
-                NotchController.shared.showFlash(Flash(icon: "sparkles", text: "Hi!", color: .white), seconds: 3)
-                SettingsWindow.shared.show()
-            }
+        if prefs.bool(forKey: "welcomed") {
+            WelcomeWindow.begin()
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { WelcomeWindow.shared.show() }
         }
+    }
+
+    /// Only visible while Settings is open, but its shortcuts are what make ⌘C, ⌘V, ⌘A and ⌘Z work in the island's text fields.
+    private func mainMenu() -> NSMenu {
+        func submenu(_ title: String, _ items: [(String, Selector, String)]) -> NSMenuItem {
+            let m = NSMenu(title: title)
+            for (name, action, key) in items { m.addItem(withTitle: name, action: action, keyEquivalent: key) }
+            let item = NSMenuItem()
+            item.submenu = m
+            return item
+        }
+        let app = submenu("NotchPilot", [("Settings…", #selector(openSettings), ","), ("Hide NotchPilot", #selector(NSApplication.hide(_:)), "h"), ("Quit NotchPilot", #selector(quit), "q")])
+        for i in app.submenu!.items where i.action != #selector(NSApplication.hide(_:)) { i.target = self }
+        let menu = NSMenu()
+        menu.addItem(app)
+        menu.addItem(submenu("Edit", [("Undo", Selector(("undo:")), "z"), ("Redo", Selector(("redo:")), "Z"), ("Cut", #selector(NSText.cut(_:)), "x"), ("Copy", #selector(NSText.copy(_:)), "c"),
+                                      ("Paste", #selector(NSText.paste(_:)), "v"), ("Select All", #selector(NSText.selectAll(_:)), "a")]))
+        menu.addItem(submenu("Window", [("Close", #selector(NSWindow.performClose(_:)), "w"), ("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m")]))
+        return menu
     }
 
     private func setupStatusItem() {
